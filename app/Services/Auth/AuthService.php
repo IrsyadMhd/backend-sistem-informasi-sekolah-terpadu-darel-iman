@@ -489,7 +489,8 @@ class AuthService
     private function logLoginEvent(?User $user, string $portalType, ?string $identifier, string $method, string $status, ?string $failureReason = null, ?string $ipAddress = null): ?LoginEvent
     {
         try {
-            return LoginEvent::create([
+            $realNow = app(\App\Services\Simulation\SimulationClockService::class)->realNow();
+            $event = new LoginEvent([
                 'user_id' => $user?->id,
                 'portal_type' => $portalType,
                 'identifier_used' => $identifier,
@@ -499,6 +500,10 @@ class AuthService
                 'ip_address' => $ipAddress ?? request()->ip(),
                 'user_agent' => request()->userAgent(),
             ]);
+            $event->created_at = $realNow;
+            $event->updated_at = $realNow;
+            $event->save();
+            return $event;
         } catch (\Throwable $e) {
             // Log failure should not block login flow
             return null;

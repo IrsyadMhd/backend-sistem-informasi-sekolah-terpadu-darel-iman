@@ -41,8 +41,6 @@ class ChildPortalGateService
             && $isDefaultPage
             && is_array($student->portal_gate_snapshot)
             && !empty($student->portal_gate_snapshot)
-            && $student->portal_gate_synced_at
-            && $student->portal_gate_synced_at->greaterThan(Carbon::now()->subMinutes(60))
         ) {
             return $student->portal_gate_snapshot;
         }

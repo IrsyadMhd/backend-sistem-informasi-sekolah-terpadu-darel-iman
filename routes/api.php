@@ -1609,3 +1609,12 @@ Route::prefix('discipline')->middleware('auth:sanctum')->group(function () {
     Route::get('/foundation-overview', [\App\Http\Controllers\Api\V1\DisciplineManagementController::class, 'foundationOverview']);
 });
 
+// ==========================================
+// ACCELERATED SIMULATION CLOCK (HANYA ENVIRONMENT `simulation`)
+// ==========================================
+Route::prefix('simulation')->middleware('auth:sanctum')->group(function () {
+    Route::get('/clock', [\App\Http\Controllers\Api\V1\SimulationClockController::class, 'status']);
+    Route::post('/clock/control', [\App\Http\Controllers\Api\V1\SimulationClockController::class, 'control'])
+        ->middleware('role:Super Admin|Admin|Operator|Kepala Sekolah|Tata Usaha');
+});
+

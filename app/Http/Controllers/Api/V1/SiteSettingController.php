@@ -285,7 +285,7 @@ class SiteSettingController extends Controller
             'actor_role' => $user?->roles?->pluck('name')->first() ?? 'Admin',
             'ip_address' => $request->ip(),
             'user_agent' => substr((string) $request->userAgent(), 0, 255),
-            'timestamp' => now()->toIso8601String(),
+            'timestamp' => app(\App\Services\Simulation\SimulationClockService::class)->realNow()->toIso8601String(),
             'changed_fields' => $changedKeys,
             'changes' => $changes,
             'extra' => $extra,

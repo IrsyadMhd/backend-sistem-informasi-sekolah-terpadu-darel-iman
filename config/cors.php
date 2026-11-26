@@ -27,7 +27,7 @@ return [
 
     'allowed_headers' => ['*'],
 
-    'exposed_headers' => [],
+    'exposed_headers' => ['X-Simulation-Clock', 'X-Simulation-Clock-Speed', 'X-Simulation-Clock-Paused'],
 
     'max_age' => 0,
 

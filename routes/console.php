@@ -14,3 +14,6 @@ Schedule::command('cbt:auto-timeout')->everyMinute();
 // Auto-close sesi KBM yang belum ditutup pada sore hari dan akhir hari
 Schedule::command('kbm:auto-close-sessions')->dailyAt('17:00');
 Schedule::command('kbm:auto-close-sessions')->dailyAt('23:59');
+
+// Sinkronisasi snapshot tagihan & status SIPDEI ke database setiap 15 menit
+Schedule::command('sipdei:sync-portal-gates')->everyFifteenMinutes()->withoutOverlapping();
