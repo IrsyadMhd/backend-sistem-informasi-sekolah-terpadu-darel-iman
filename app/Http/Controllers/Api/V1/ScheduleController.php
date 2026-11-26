@@ -730,6 +730,7 @@ class ScheduleController extends Controller
             'kelas_id' => 'nullable|uuid',
             'class_id' => 'nullable|uuid',
             'room' => 'nullable|string',
+            'activity_type' => 'nullable|string|in:kbm,activity,non_kbm,routine,break',
             'ignore_id' => 'nullable|uuid',
         ]);
 
@@ -760,25 +761,37 @@ class ScheduleController extends Controller
             ->when($ignoreId, fn ($q) => $q->where('id', '!=', $ignoreId));
 
         // 1. Cek Bentrok Guru (Employee / Teacher)
+        // Catatan: Jika jadwal yang diuji ATAU jadwal yang ditemukan adalah kegiatan non-kbm/rutin bersama (misal pendampingan asrama),
+        // maka multi-kelas oleh satu pembina/musyrif tidak dianggap bentrok KBM kecuali keduanya merupakan KBM resmi.
         $teacherId = $data['employee_id'] ?? $data['teacher_id'] ?? null;
+        $isKbmSchedule = ($data['activity_type'] ?? 'kbm') === 'kbm';
         if ($teacherId) {
             $teacherCollisions = $baseQuery()
                 ->where(function ($q) use ($teacherId) {
                     $q->where('employee_id', $teacherId)
                       ->orWhere('teacher_id', $teacherId);
                 })
+                ->when(! $isKbmSchedule, function ($q) {
+                    // Jika jadwal yang diinput/diedit adalah non-kbm/kegiatan/rutin, hanya bentrok jika guru punya KBM mengajar aktif di jam tersebut
+                    $q->where('activity_type', 'kbm');
+                })
                 ->with(['kelas', 'subject', 'employee'])
                 ->get();
 
             foreach ($teacherCollisions as $tc) {
+                // Jika jadwal bentrok yang ditemukan juga non-kbm/rutin dan jadwal saat ini non-kbm/rutin, abaikan (bukan bentrok)
+                if (! $isKbmSchedule && $tc->activity_type !== 'kbm') {
+                    continue;
+                }
+
                 $teacherName = $tc->employee?->nama_lengkap ?? 'Guru bersangkutan';
                 $kelasName = $tc->kelas?->nama_kelas ?? 'Kelas lain';
-                $mapelName = $tc->subject?->name ?? $tc->subject?->nama_mapel ?? 'Mata pelajaran';
+                $mapelName = $tc->subject?->name ?? $tc->subject?->nama_mapel ?? ($tc->activity_name ?: 'Mata pelajaran');
 
                 $conflicts[] = [
                     'type' => 'teacher',
                     'title' => 'Bentrok Jadwal Guru',
-                    'message' => "Guru {$teacherName} sudah memiliki jadwal mengajar ({$mapelName}) di {$kelasName} pada pukul " . substr($tc->time_start, 0, 5) . " - " . substr($tc->time_end, 0, 5) . ".",
+                    'message' => "Guru {$teacherName} sudah memiliki jadwal " . ($tc->activity_type === 'kbm' ? "mengajar ({$mapelName})" : "kegiatan ({$mapelName})") . " di {$kelasName} pada pukul " . substr($tc->time_start, 0, 5) . " - " . substr($tc->time_end, 0, 5) . ".",
                     'schedule_id' => $tc->id,
                     'kelas_name' => $kelasName,
                     'subject_name' => $mapelName,

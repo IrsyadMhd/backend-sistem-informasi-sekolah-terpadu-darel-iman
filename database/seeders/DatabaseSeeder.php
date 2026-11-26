@@ -79,15 +79,16 @@ class DatabaseSeeder extends Seeder
         }
 
         // --------------------------------------------------------------------------
-        // TAHAP 6: DUMMY / SIMULASI FIXTURES (DINONAKTIFKAN SECARA DEFAULT DI STAGING)
-        // Hanya dijalankan jika sengaja disetel SEED_DUMMY_DATA=true di file .env
+        // TAHAP 6: DUMMY / SIMULASI FIXTURES (DINONAKTIFKAN SECARA DEFAULT DI STAGING/PROD)
+        // Hanya dijalankan jika bukan production & sengaja disetel SEED_DUMMY_DATA=true di file .env
         // --------------------------------------------------------------------------
-        if (! env('SEED_DUMMY_DATA', false)) {
+        if (app()->environment('production') || ! filter_var(env('SEED_DUMMY_DATA', false), FILTER_VALIDATE_BOOLEAN)) {
             return;
         }
 
-        // Simulasi fixtures lama jika pengembang membutuhkan data mock dummy buatan
+        // Paket seeder dummy terstruktur (Fullday & Boarding, ditandai metadata->is_dummy = true)
         $this->call([
+            StagingDummy\StagingDummySeeder::class,
             ModulAjarSeeder::class,
             WorshipAttendanceSeeder::class,
         ]);

@@ -463,8 +463,7 @@ class KepalaSekolahDashboardService
                 ->with(['subject', 'kelas.unitPendidikan', 'employee.user'])
                 ->where(function ($q) {
                     $q->where('is_active', true)->orWhereNull('is_active');
-                })
-                ->where('day_of_week', $dayOfWeek);
+                });
 
             if ($targetUnitId) {
                 $schedQuery->where(function ($q) use ($targetUnitId) {
@@ -473,7 +472,11 @@ class KepalaSekolahDashboardService
                 });
             }
 
-            $schedList = $schedQuery->orderBy('time_start')->limit(30)->get();
+            if (!empty($filters['day_of_week']) && $filters['day_of_week'] !== 'all') {
+                $schedQuery->where('day_of_week', (int) $filters['day_of_week']);
+            }
+
+            $schedList = $schedQuery->orderBy('day_of_week')->orderBy('time_start')->limit(80)->get();
 
             if ($schedList->isEmpty()) {
                 // Jika hari referensi belum memiliki jadwal atau hari libur, ambil jadwal reguler aktif unit tersebut
@@ -542,9 +545,24 @@ class KepalaSekolahDashboardService
 
                     $hasJournal = ! empty(trim((string) ($sess?->meeting_notes ?? $att?->meeting_notes ?? '')));
 
+                    $dayNum = (int) ($sch->day_of_week ?? 1);
+                    $dayName = match ($dayNum) {
+                        1 => 'Senin',
+                        2 => 'Selasa',
+                        3 => 'Rabu',
+                        4 => 'Kamis',
+                        5 => 'Jumat',
+                        6 => 'Sabtu',
+                        7 => 'Minggu',
+                        default => 'Hari',
+                    };
+
                     return [
                         'id' => (string) $sch->id,
                         'schedule_id' => (string) $sch->id,
+                        'day_of_week' => $dayNum,
+                        'hari' => $dayName,
+                        'day_name' => $dayName,
                         'start_time' => $timeStart,
                         'end_time' => $timeEnd,
                         'jam_mulai' => $timeStart,
@@ -813,6 +831,9 @@ class KepalaSekolahDashboardService
                     'type' => 'login',
                     'action' => 'Login sukses ke ' . $portalLabel . ($log->ip_address ? ' (' . $log->ip_address . ')' : ''),
                     'time' => $cTime->diffForHumans(),
+                    'created_at' => $cTime->toIso8601String(),
+                    'timestamp' => $cTime->timestamp * 1000,
+                    'is_online' => $cTime->gte(now()->subMinutes(15)),
                 ];
             })->toArray();
         }

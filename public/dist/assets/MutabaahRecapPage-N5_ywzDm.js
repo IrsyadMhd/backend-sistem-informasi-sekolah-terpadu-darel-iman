@@ -1,0 +1,1 @@
+import"./rolldown-runtime-B0Z9INg1.js";import{w as e}from"./vendor-chart-GWd2sx88.js";import{r as t}from"./vendor-motion-CVVtcqM6.js";import{t as n}from"./MutabaahAnalyticsPage-wHnkRcJs.js";e();var r=t();function i(){return(0,r.jsx)(`div`,{"data-testid":`mutabaah-recap-page`,className:`mutabaah-recap-wrapper`,children:(0,r.jsx)(n,{view:`rekap`})})}export{i as default};

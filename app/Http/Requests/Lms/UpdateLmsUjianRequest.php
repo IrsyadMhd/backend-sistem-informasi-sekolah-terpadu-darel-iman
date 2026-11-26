@@ -14,10 +14,23 @@ class UpdateLmsUjianRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
+        $merge = [];
         if ($this->has('judul_ujian')) {
             $judul = trim((string) $this->judul_ujian);
             $judul = preg_replace('/\s+/', ' ', $judul);
-            $this->merge(['judul_ujian' => $judul]);
+            $merge['judul_ujian'] = $judul;
+        }
+        if ($this->has('guru_id') && empty($this->guru_id)) {
+            $merge['guru_id'] = null;
+        }
+        if ($this->has('waktu_mulai') && empty($this->waktu_mulai)) {
+            $merge['waktu_mulai'] = null;
+        }
+        if ($this->has('waktu_selesai') && empty($this->waktu_selesai)) {
+            $merge['waktu_selesai'] = null;
+        }
+        if (!empty($merge)) {
+            $this->merge($merge);
         }
     }
 

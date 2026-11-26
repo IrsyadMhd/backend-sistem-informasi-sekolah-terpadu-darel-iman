@@ -65,6 +65,9 @@ class StudentController extends Controller
     public function store(StoreStudentRequest $request): JsonResponse
     {
         $payload = $this->mappedPayload($request->validated());
+        if (empty($payload['unit_id']) && ! empty($payload['kelas_id'])) {
+            $payload['unit_id'] = Kelas::whereKey($payload['kelas_id'])->value('unit_pendidikan_id');
+        }
         $payload['unit_id'] = $this->authorizedUnitId($request->user(), $payload['unit_id']);
         $payload['kelas_id'] = $this->authorizedKelasId($payload['kelas_id'], $payload['unit_id']);
         $student = Student::query()->create($payload);
@@ -979,6 +982,68 @@ class StudentController extends Controller
         $exporter = new StudentExport(Student::query());
         return response()->json([
             'headers' => $exporter->headings(),
+        ]);
+    }
+
+    /**
+     * Buka atau tutup kunci akses portal siswa secara manual (tanpa melunasi tagihan SIPDEI).
+     * Khusus Super Admin, Operator Sekolah, dan Tata Usaha.
+     */
+    public function portalGateOverride(Request $request, Student $student): JsonResponse
+    {
+        $user = $request->user();
+        [$canAccessAllUnits, $unitId] = $this->scopeForUser($user);
+        if (! $canAccessAllUnits) {
+            abort_unless($unitId && $student->unit_id === $unitId, 403, 'Akses lintas unit tidak diizinkan.');
+        }
+
+        $validated = $request->validate([
+            'unlocked' => ['required', 'boolean'],
+            'reason' => ['nullable', 'string', 'max:500'],
+            'unlocked_until' => ['nullable', 'date'],
+        ]);
+
+        $unlocked = (bool) $validated['unlocked'];
+        $student->update([
+            'portal_gate_unlocked' => $unlocked,
+            'portal_gate_unlocked_until' => $unlocked && ! empty($validated['unlocked_until'])
+                ? \Carbon\Carbon::parse($validated['unlocked_until'])->endOfDay()
+                : null,
+            'portal_gate_unlock_reason' => $unlocked
+                ? (trim((string) ($validated['reason'] ?? '')) ?: 'Dibuka manual oleh Admin / Operator / Tata Usaha')
+                : null,
+            'portal_gate_unlocked_by' => $unlocked ? $user->id : null,
+        ]);
+
+        try {
+            $parentUserIds = collect();
+            if ($student->parent && $student->parent->user_id) {
+                $parentUserIds->push($student->parent->user_id);
+            }
+            $linkedParentUserIds = \App\Models\StudentParent::query()
+                ->join('parents', 'parents.id', '=', 'student_parents.parent_id')
+                ->where('student_parents.student_id', $student->id)
+                ->whereNotNull('parents.user_id')
+                ->pluck('parents.user_id');
+            $parentUserIds = $parentUserIds->merge($linkedParentUserIds)->unique()->filter();
+            foreach ($parentUserIds as $pUid) {
+                \Illuminate\Support\Facades\Cache::forget("portal_children_user_{$pUid}");
+            }
+        } catch (\Throwable $e) {
+            // Non-blocking cache invalidation
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => $unlocked
+                ? 'Akses portal siswa berhasil dibuka (tanpa pelunasan tagihan).'
+                : 'Kunci akses portal siswa dikembalikan ke status tagihan SIPDEI.',
+            'data' => [
+                'id' => $student->id,
+                'portal_gate_unlocked' => (bool) $student->portal_gate_unlocked,
+                'portal_gate_unlocked_until' => $student->portal_gate_unlocked_until?->toIso8601String(),
+                'portal_gate_unlock_reason' => $student->portal_gate_unlock_reason,
+            ],
         ]);
     }
 }

@@ -65,8 +65,8 @@ class FoundationDashboardService
 
         // Pegawai & Growth
         $employeeQuery = Employee::query();
-        if (! empty($unitIds)) {
-            $employeeQuery->whereIn('unit_id', $unitIds);
+        if (! empty($filters['unit_id']) && $filters['unit_id'] !== 'all') {
+            $employeeQuery->where('unit_id', $filters['unit_id']);
         }
         $totalPegawai = (clone $employeeQuery)->count();
         $totalPegawaiAktif = (clone $employeeQuery)->where(function ($q) {
@@ -76,17 +76,11 @@ class FoundationDashboardService
             $q->where('status', 'aktif')->orWhere('status', 'Active')->orWhereNull('status');
         })->where('created_at', '>=', $startOfMonth)->count();
 
-        // Guru vs Tendik & Growth
-        $like = DB::getDriverName() === 'pgsql' ? 'ILIKE' : 'LIKE';
+        // Guru vs Tendik & Growth (Strictly aligned with Super Admin standard)
         $guruQuery = (clone $employeeQuery)->where(function ($q) {
-            $q->whereIn(DB::raw('LOWER(status)'), ['aktif', 'active'])->orWhereNull('status');
-        })->where(function ($q) use ($like) {
-            $q->whereHas('teacher')
-              ->orWhereHas('teachings')
-              ->orWhereHas('position', function ($p) use ($like) {
-                  $p->where('name', $like, '%Guru%')
-                    ->orWhere('name', $like, '%Pendidik%')
-                    ->orWhereIn('level_jabatan', [8, 9]);
+            $q->where('status_pegawai', 'like', '%Guru%')
+              ->orWhereHas('position', function ($p) {
+                  $p->where('name', 'like', '%Guru%');
               });
         });
         $totalGuru = (clone $guruQuery)->count();
@@ -96,8 +90,8 @@ class FoundationDashboardService
 
         // Siswa & Growth
         $studentQuery = Student::query();
-        if (! empty($unitIds)) {
-            $studentQuery->whereIn('unit_id', $unitIds);
+        if (! empty($filters['unit_id']) && $filters['unit_id'] !== 'all') {
+            $studentQuery->where('unit_id', $filters['unit_id']);
         }
         $totalSiswaAktif = (clone $studentQuery)->where('is_active', true)->count();
         $growthSiswa = (clone $studentQuery)->where('is_active', true)->where('created_at', '>=', $startOfMonth)->count();
@@ -138,9 +132,9 @@ class FoundationDashboardService
             $growthOrtu = \App\Models\User::whereHas('roles', fn ($r) => $r->whereIn('name', ['Orang Tua', 'Orangtua', 'Wali Murid']))
                 ->where('created_at', '>=', $startOfMonth)->count();
         }
-        if (! empty($unitIds)) {
-            $totalOrtu = \App\Models\ParentModel::whereHas('students', fn ($q) => $q->whereIn('unit_id', $unitIds))->count();
-            $growthOrtu = \App\Models\ParentModel::whereHas('students', fn ($q) => $q->whereIn('unit_id', $unitIds))
+        if (! empty($filters['unit_id']) && $filters['unit_id'] !== 'all') {
+            $totalOrtu = \App\Models\ParentModel::whereHas('students', fn ($q) => $q->where('unit_id', $filters['unit_id']))->count();
+            $growthOrtu = \App\Models\ParentModel::whereHas('students', fn ($q) => $q->where('unit_id', $filters['unit_id']))
                 ->where('created_at', '>=', $startOfMonth)->count();
         }
 

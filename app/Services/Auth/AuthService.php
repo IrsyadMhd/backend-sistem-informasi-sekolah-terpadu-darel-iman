@@ -261,7 +261,7 @@ class AuthService
      * Unified login. Candidate profiles are resolved from PostgreSQL first;
      * a role is selected only after the password has been verified.
      */
-    public function login(string $identifier, string $password, string $deviceName = 'web-client', ?string $ipAddress = null): array
+    public function login(string $identifier, string $password, string $deviceName = 'web-client', ?string $ipAddress = null, ?string $portalType = null): array
     {
         $input = trim($identifier);
         $candidates = [];
@@ -327,14 +327,17 @@ class AuthService
             })
             ->values();
 
-        // Jika akun memiliki peran Super Admin, selalu masuk langsung sebagai Super Admin (portal admin)
-        // tanpa memicu pilihan workspace karena Super Admin mencakup seluruh wewenang sistem.
         $superAdminCandidate = $validCandidates->first(function (array $candidate) {
             return $candidate['portal'] === 'admin'
                 && $candidate['user']->hasAnyRole(['Super Admin', 'super_admin', 'Superadmin']);
         });
 
-        if ($superAdminCandidate) {
+        if ($portalType) {
+            $candidate = $validCandidates->first(fn (array $c) => $c['portal'] === $portalType);
+            if (! $candidate) {
+                $this->fail(AuthLoginException::IDENTIFIER_NOT_FOUND, "Workspace {$portalType} tidak ditemukan untuk akun ini.", null, 'unified', $input, $ipAddress);
+            }
+        } elseif ($superAdminCandidate) {
             $candidate = $superAdminCandidate;
         } elseif ($validCandidates->count() > 1) {
             $this->logLoginEvent(null, 'unified', $input, 'identifier_password', 'failed', 'IDENTIFIER_AMBIGUOUS', $ipAddress);

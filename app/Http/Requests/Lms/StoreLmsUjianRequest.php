@@ -14,10 +14,29 @@ class StoreLmsUjianRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
+        $merge = [];
         if ($this->has('judul_ujian')) {
             $judul = trim((string) $this->judul_ujian);
             $judul = preg_replace('/\s+/', ' ', $judul);
-            $this->merge(['judul_ujian' => $judul]);
+            $merge['judul_ujian'] = $judul;
+        }
+        if ($this->has('guru_id') && empty($this->guru_id)) {
+            $merge['guru_id'] = null;
+        }
+        if ($this->has('waktu_mulai') && empty($this->waktu_mulai)) {
+            $merge['waktu_mulai'] = null;
+        }
+        if ($this->has('waktu_selesai') && empty($this->waktu_selesai)) {
+            $merge['waktu_selesai'] = null;
+        }
+        if (empty($this->semester_id) && !empty($this->kisi_kisi_id)) {
+            $kisi = \App\Models\LmsKisiKisi::find($this->kisi_kisi_id);
+            if ($kisi && !empty($kisi->semester_id)) {
+                $merge['semester_id'] = $kisi->semester_id;
+            }
+        }
+        if (!empty($merge)) {
+            $this->merge($merge);
         }
     }
 

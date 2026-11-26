@@ -21,6 +21,7 @@ class AuthController extends Controller
             password: $request->validated('password'),
             deviceName: $request->validated('device_name', 'school-erp-client'),
             ipAddress: $request->ip(),
+            portalType: $request->validated('portal_type'),
         );
 
         if (($result['ambiguous'] ?? false) === true) {

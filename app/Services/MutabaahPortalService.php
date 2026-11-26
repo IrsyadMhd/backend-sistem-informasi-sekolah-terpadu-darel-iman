@@ -233,7 +233,11 @@ class MutabaahPortalService
                         })
                         ->orderByRaw('CASE WHEN class_id IS NULL THEN 0 ELSE 1 END DESC')
                         ->first();
-                    $programTypeInit = $progSettingInit?->program_type ?? 'fullday';
+                    $unitProgramInit = strtolower((string) ($student->educationUnit?->program_type ?? ''));
+                    if ($unitProgramInit === '' && in_array(strtoupper((string) ($student->educationUnit?->level ?? '')), ['PONPES', 'MAHAD'], true)) {
+                        $unitProgramInit = 'boarding';
+                    }
+                    $programTypeInit = $progSettingInit?->program_type ?? ($unitProgramInit !== '' ? $unitProgramInit : 'fullday');
                     $isBoardingInit = $programTypeInit === 'boarding';
 
                     $rulesInit = \Illuminate\Support\Facades\Cache::remember("mutabaah_input_rules_{$programTypeInit}", 3600, function () use ($programTypeInit) {
@@ -303,7 +307,11 @@ class MutabaahPortalService
             ->orderByRaw('CASE WHEN class_id IS NULL THEN 0 ELSE 1 END DESC')
             ->first();
 
-        $programType = $progSetting?->program_type ?? 'fullday';
+        $unitProgram = strtolower((string) ($student->educationUnit?->program_type ?? ''));
+        if ($unitProgram === '' && in_array(strtoupper((string) ($student->educationUnit?->level ?? '')), ['PONPES', 'MAHAD'], true)) {
+            $unitProgram = 'boarding';
+        }
+        $programType = $progSetting?->program_type ?? ($unitProgram !== '' ? $unitProgram : 'fullday');
         $isBoarding = $programType === 'boarding';
 
         // Ambil aturan mutabaah_input_rules sesuai program (dicache 1 jam untuk performa instan)

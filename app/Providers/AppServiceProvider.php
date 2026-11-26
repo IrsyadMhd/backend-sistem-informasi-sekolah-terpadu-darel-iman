@@ -102,6 +102,20 @@ class AppServiceProvider extends ServiceProvider
         $this->app->bind(CapaianPembelajaranRepositoryInterface::class, CapaianPembelajaranRepository::class);
         $this->app->bind(LmsRaporRepositoryInterface::class, LmsRaporRepository::class);
         $this->app->bind(MutabaahRepositoryInterface::class, MutabaahRepository::class);
+
+        $this->app->bind(\App\Contracts\SipdeiProviderInterface::class, function () {
+            $provider = strtolower((string) config('services.sipdei.provider', 'http'));
+            if ($provider === 'json') {
+                if (! app()->environment('simulation')) {
+                    throw new \RuntimeException('SIPDEI JSON provider is strictly forbidden outside simulation environment.');
+                }
+                return new \App\Services\SipdeiSimulationJsonProvider();
+            }
+            if ($provider === 'http') {
+                return new \App\Services\SipdeiBillingService();
+            }
+            throw new \RuntimeException("Invalid SIPDEI provider configuration: [{$provider}].");
+        });
     }
 
     /**

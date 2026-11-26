@@ -1,0 +1,1 @@
+import{r as e}from"./vendor-motion-CVVtcqM6.js";import{t}from"./StudentAttendanceManagementPage-cj4GijTE.js";var n=e();function r(){return(0,n.jsx)(t,{initialTab:`rekap`})}export{r as default};

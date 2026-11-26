@@ -669,6 +669,7 @@ class StudentParentPortalController extends Controller
                     $c->presensi_status = $todayAtt['status_label'];
                     $c->status_presensi = $todayAtt['status_label'];
                     $c->is_holiday = $todayAtt['is_holiday'];
+                    $c->portal_gate = app(\App\Services\ChildPortalGateService::class)->evaluatePortalAccess($c);
 
                     return $c;
                 });
@@ -736,18 +737,40 @@ class StudentParentPortalController extends Controller
 
         $todayDay = Str::lower(now()->locale('id')->isoFormat('dddd'));
 
-        // Today's schedule
-        $schedulesToday = ClassSchedule::query()
-            ->with(['subject', 'teacher', 'employee'])
-            ->where(fn ($q) => $q->where('class_id', $student->class_id)->orWhere('kelas_id', $student->kelas_id ?? $student->class_id))
-            ->when($activeAcademicYear, fn ($q) => $q->where(fn ($sq) => $sq->whereNull('academic_year_id')->orWhere('academic_year_id', $activeAcademicYear->id)))
-            ->when($activeSemester, fn ($q) => $q->where(fn ($sq) => $sq->whereNull('semester_id')->orWhere('semester_id', $activeSemester->id)))
-            ->where('day_of_week', now()->dayOfWeekIso)
-            ->orderBy('time_start')
-            ->get()
-            ->unique(function ($item) {
-                return ($item->day_of_week ?? '').'-'.($item->time_start ?? '').'-'.($item->time_end ?? '').'-'.($item->subject_id ?? '');
-            })->values();
+        // Today's schedule (strictly scoped to student's actual class/kelas)
+        $studentClassIds = array_values(array_unique(array_filter([$student->kelas_id, $student->class_id])));
+        $nowWib = now('Asia/Jakarta');
+        $currentTimeStr = $nowWib->format('H:i:s');
+        $schedulesToday = empty($studentClassIds)
+            ? collect()
+            : ClassSchedule::query()
+                ->with(['subject', 'teacher', 'employee', 'classroom'])
+                ->where(function ($q) use ($studentClassIds) {
+                    $q->whereIn('kelas_id', $studentClassIds)
+                        ->orWhereIn('class_id', $studentClassIds);
+                })
+                ->when($activeAcademicYear, fn ($q) => $q->where(fn ($sq) => $sq->whereNull('academic_year_id')->orWhere('academic_year_id', $activeAcademicYear->id)))
+                ->when($activeSemester, fn ($q) => $q->where(fn ($sq) => $sq->whereNull('semester_id')->orWhere('semester_id', $activeSemester->id)))
+                ->where('day_of_week', now('Asia/Jakarta')->dayOfWeekIso)
+                ->where('is_active', true)
+                ->orderBy('time_start')
+                ->get()
+                ->unique(function ($item) {
+                    return ($item->day_of_week ?? '').'-'.($item->time_start ?? '').'-'.($item->time_end ?? '').'-'.($item->subject_id ?? '').'-'.($item->activity_name ?? '');
+                })
+                ->map(function ($item) use ($currentTimeStr) {
+                    $start = (string) ($item->time_start ?? '');
+                    $end = (string) ($item->time_end ?? '');
+                    $isPast = $end !== '' && $end < $currentTimeStr;
+                    $isOngoing = $start !== '' && $end !== '' && $start <= $currentTimeStr && $currentTimeStr <= $end;
+                    $item->setAttribute('time_display', ($start && $end) ? (substr($start, 0, 5) . ' - ' . substr($end, 0, 5)) : '-');
+                    $item->setAttribute('teacher_name', $item->employee?->nama_lengkap ?? $item->teacher?->full_name ?? $item->teacher?->name ?? null);
+                    $item->setAttribute('room_name', $item->classroom?->name ?? $item->classroom?->nama_ruang ?? null);
+                    $item->setAttribute('status', $isOngoing ? 'berlangsung' : ($isPast ? 'selesai' : 'akan_datang'));
+                    $item->setAttribute('status_label', $isOngoing ? 'Berlangsung' : ($isPast ? 'Selesai' : 'Akan Datang'));
+                    return $item;
+                })
+                ->values();
 
         // Attendance status today (Akurat & Dinamis dari resolveStudentTodayAttendanceStatus)
         $todayAttendanceStatus = $this->resolveStudentTodayAttendanceStatus($student, now());
@@ -3814,6 +3837,22 @@ class StudentParentPortalController extends Controller
         ]);
     }
 
+    public function accessStatus(Request $request): JsonResponse
+    {
+        $student = $this->getStudentContext($request);
+        if (! $student) {
+            return response()->json(['success' => false, 'message' => 'Data siswa tidak ditemukan.'], 404);
+        }
+
+        $gateService = app(\App\Services\ChildPortalGateService::class);
+        $access = $gateService->evaluatePortalAccess($student);
+
+        return response()->json([
+            'success' => true,
+            'data' => $access,
+        ]);
+    }
+
     public function bills(Request $request): JsonResponse
     {
         $user = $request->user();
@@ -3835,154 +3874,78 @@ class StudentParentPortalController extends Controller
         $student = $this->getStudentContext($request);
         if (! $student) return response()->json(['success' => false, 'message' => 'Data siswa tidak ditemukan.'], 404);
 
-        $unit = $student->educationUnit;
-        $unitMeta = is_array($unit?->metadata) ? $unit->metadata : [];
-        $siteSetting = \App\Models\SiteSetting::current();
+        $filters = [];
+        if ($request->filled('status_tagihan')) {
+            $filters['status_tagihan'] = (string) $request->query('status_tagihan');
+        }
+        if ($request->filled('id_tahun_ajaran')) {
+            $filters['id_tahun_ajaran'] = (int) $request->query('id_tahun_ajaran');
+        }
+        if ($request->filled('bulan_tagihan')) {
+            $filters['bulan_tagihan'] = (string) $request->query('bulan_tagihan');
+        }
+        if ($request->filled('bulan_tagihan_end')) {
+            $filters['bulan_tagihan_end'] = (string) $request->query('bulan_tagihan_end');
+        }
+        $filters['limit'] = $request->filled('limit')
+            ? min(100, max(1, (int) $request->query('limit', 20)))
+            : 20;
+        if ($request->filled('page')) {
+            $filters['page'] = max(1, (int) $request->query('page', 1));
+        }
 
-        $studentMeta = is_array($student->metadata) ? $student->metadata : [];
-        $bsiPrefix = $siteSetting->bsi_va_prefix ?: '9023';
-        $studentVa = $student->resolveVirtualAccount($bsiPrefix);
+        $forceRefresh = $request->boolean('refresh', false);
+        $gateService = app(\App\Services\ChildPortalGateService::class);
+        $state = $gateService->resolveBillingState($student, $filters, $forceRefresh);
 
-        $paymentInfo = [
-            'bank_name' => $siteSetting->bank_name ?: ($unitMeta['bank_name'] ?? null),
-            'account_number' => $siteSetting->bank_account_number ?: ($unitMeta['bank_account_number'] ?? null),
-            'account_holder' => $siteSetting->bank_account_name ?: ($unitMeta['bank_account_holder'] ?? ($unit?->name ?: ($siteSetting->school_name ?: null))),
-            'institution_name' => $unit?->name ?: ($siteSetting->school_name ?: null),
-            'student_name' => $student->full_name,
-            'student_nis' => $student->nis,
-            'student_va' => $studentVa,
-            'va_bank_name' => 'Bank Syariah Indonesia (BSI)',
-            'va_biller_code' => $bsiPrefix,
-        ];
+        if ($state['success']) {
+            $bills = $state['bills'];
+            $pagination = $state['pagination'] ?? [];
+            $currentPage = (int) ($pagination['page'] ?? 1);
+            $perPage = (int) ($pagination['limit'] ?? max(20, count($bills)));
+            $total = (int) ($pagination['total'] ?? count($bills));
+            $lastPage = (int) ($pagination['pages'] ?? 1);
 
-        // Cek integrasi SIPDEI Billing (Pihak Ketiga)
-        $candidates = $student->getPaymentIdentifierCandidates();
-        $nisPembayaran = $candidates[0] ?? null;
-        $sipdeiService = app(\App\Services\SipdeiBillingService::class);
+            $billsPayload = [
+                'current_page' => $currentPage,
+                'data' => $bills,
+                'first_page_url' => $request->url() . '?page=1',
+                'from' => count($bills) > 0 ? (($currentPage - 1) * $perPage) + 1 : null,
+                'last_page' => $lastPage,
+                'last_page_url' => $request->url() . '?page=' . $lastPage,
+                'links' => [],
+                'next_page_url' => $currentPage < $lastPage ? $request->url() . '?page=' . ($currentPage + 1) : null,
+                'path' => $request->url(),
+                'per_page' => $perPage,
+                'prev_page_url' => $currentPage > 1 ? $request->url() . '?page=' . ($currentPage - 1) : null,
+                'to' => count($bills) > 0 ? min($total, $currentPage * $perPage) : null,
+                'total' => $total,
+            ];
 
-        if (!empty($candidates) && $sipdeiService->isConfigured()) {
-            $filters = [];
-            if ($request->filled('status_tagihan')) {
-                $filters['status_tagihan'] = (string) $request->query('status_tagihan');
-            }
-            if ($request->filled('id_tahun_ajaran')) {
-                $filters['id_tahun_ajaran'] = (int) $request->query('id_tahun_ajaran');
-            }
-            if ($request->filled('bulan_tagihan')) {
-                $filters['bulan_tagihan'] = (string) $request->query('bulan_tagihan');
-            }
-            if ($request->filled('bulan_tagihan_end')) {
-                $filters['bulan_tagihan_end'] = (string) $request->query('bulan_tagihan_end');
-            }
-            if ($request->filled('limit')) {
-                $filters['limit'] = min(100, max(1, (int) $request->query('limit', 20)));
-            } else {
-                $filters['limit'] = 20;
-            }
-            if ($request->filled('page')) {
-                $filters['page'] = max(1, (int) $request->query('page', 1));
-            }
-
-            $forceRefresh = $request->boolean('refresh', false);
-
-            // Loop kandidat nomor pembayaran (mis. no_pendaftaran, nip_pembayaran, nis) sampai menemukan hasil di SIPDEI
-            $sipdeiResult = null;
-            $matchedNis = $candidates[0];
-            foreach ($candidates as $cand) {
-                $res = $sipdeiService->getBillingHistory((string) $cand, $filters, $forceRefresh);
-                if (!empty($res['success']) && !empty($res['data']['tagihan'])) {
-                    $sipdeiResult = $res;
-                    $matchedNis = $cand;
-                    break;
-                }
-                if ($sipdeiResult === null || !empty($res['success'])) {
-                    $sipdeiResult = $res;
-                    $matchedNis = $cand;
-                }
-            }
-            $nisPembayaran = $matchedNis;
-
-            // Selaraskan student_va di paymentInfo dengan nomor pembayaran SIPDEI yang valid
-            if ($matchedNis) {
-                $cleanMatched = preg_replace('/\D/', '', (string) $matchedNis);
-                if ($cleanMatched !== '') {
-                    $paymentInfo['student_va'] = str_starts_with($cleanMatched, $bsiPrefix) ? $cleanMatched : ($bsiPrefix . $cleanMatched);
-                }
-            }
-
-            if (!empty($sipdeiResult['success']) && !empty($sipdeiResult['data']['tagihan'])) {
-                $sipdeiBills = $sipdeiService->formatBillsForPortal($sipdeiResult['data']['tagihan'], $student);
-                $pagination = $sipdeiResult['pagination'] ?? [];
-                $currentPage = (int) ($pagination['page'] ?? 1);
-                $perPage = (int) ($pagination['limit'] ?? count($sipdeiBills));
-                $total = (int) ($pagination['total'] ?? count($sipdeiBills));
-                $lastPage = (int) ($pagination['pages'] ?? 1);
-
-                $billsPayload = [
-                    'current_page' => $currentPage,
-                    'data' => $sipdeiBills,
-                    'first_page_url' => $request->url() . '?page=1',
-                    'from' => count($sipdeiBills) > 0 ? (($currentPage - 1) * $perPage) + 1 : null,
-                    'last_page' => $lastPage,
-                    'last_page_url' => $request->url() . '?page=' . $lastPage,
-                    'links' => [],
-                    'next_page_url' => $currentPage < $lastPage ? $request->url() . '?page=' . ($currentPage + 1) : null,
-                    'path' => $request->url(),
-                    'per_page' => $perPage,
-                    'prev_page_url' => $currentPage > 1 ? $request->url() . '?page=' . ($currentPage - 1) : null,
-                    'to' => count($sipdeiBills) > 0 ? min($total, $currentPage * $perPage) : null,
-                    'total' => $total,
-                ];
-
-                return response()->json([
-                    'success' => true,
-                    'source' => 'sipdei',
-                    'data' => $billsPayload,
-                    'payment_info' => $paymentInfo,
-                    'sipdei_meta' => [
-                        'nis_pembayaran' => $nisPembayaran,
-                        'nama_lengkap' => $sipdeiResult['data']['nama_lengkap'] ?? $student->full_name,
-                        'from_cache' => $sipdeiResult['from_cache'] ?? false,
-                    ],
-                ]);
-            }
-
-            // Murni dari API SIPDEI: jika tidak ditemukan tagihan di SIPDEI, kembalikan tagihan kosong
             return response()->json([
                 'success' => true,
                 'source' => 'sipdei',
-                'message' => $sipdeiResult['message'] ?? 'Belum ada data tagihan di sistem SIPDEI.',
-                'data' => [
-                    'current_page' => 1,
-                    'data' => [],
-                    'from' => null,
-                    'last_page' => 1,
-                    'per_page' => 20,
-                    'to' => null,
-                    'total' => 0,
-                ],
-                'payment_info' => $paymentInfo,
-                'sipdei_meta' => [
-                    'nis_pembayaran' => $nisPembayaran,
-                    'status_code' => $sipdeiResult['status_code'] ?? 404,
-                    'message' => $sipdeiResult['message'] ?? 'NIS Pembayaran tidak ditemukan di SIPDEI.',
-                ],
-            ]);
+                'sipdei_status' => $state['sipdei_status'],
+                'message' => $state['message'],
+                'data' => $billsPayload,
+                'payment_info' => $state['payment_info'],
+                'student_context' => $state['student_context'],
+                'sipdei_meta' => $state['sipdei_meta'],
+                'portal_gate' => $gateService->evaluatePortalAccessFromState($student, $state),
+            ], 200);
         }
 
-        // Jika SIPDEI belum dikonfigurasi, kembalikan data kosong murni
         return response()->json([
-            'success' => true,
+            'success' => false,
             'source' => 'sipdei',
-            'message' => 'Layanan SIPDEI belum dikonfigurasi atau NIS pembayaran belum terdaftar.',
-            'data' => [
-                'current_page' => 1,
-                'data' => [],
-                'total' => 0,
-                'last_page' => 1,
-            ],
-            'payment_info' => $paymentInfo,
-        ]);
+            'sipdei_status' => $state['sipdei_status'],
+            'message' => $state['message'],
+            'data' => null,
+            'payment_info' => $state['payment_info'],
+            'student_context' => $state['student_context'],
+            'sipdei_meta' => $state['sipdei_meta'],
+            'portal_gate' => $gateService->evaluatePortalAccessFromState($student, $state),
+        ], $state['http_status']);
     }
 
     public function createVaPayment(Request $request): JsonResponse
@@ -4016,23 +3979,54 @@ class StudentParentPortalController extends Controller
             'items.*.bayar' => ['required', 'integer', 'min:1'],
         ]);
 
-        $candidates = $student->getPaymentIdentifierCandidates();
-        $nisPembayaran = $student->resolvePaymentIdentifier();
+        // Re-verify billing state and item ownership/amounts from SIPDEI before creating VA
+        $gateService = app(\App\Services\ChildPortalGateService::class);
+        $billingState = $gateService->resolveBillingState($student, ['limit' => 100]);
 
-        if (! $nisPembayaran) {
+        if ($billingState['sipdei_status'] !== \App\Services\ChildPortalGateService::STATUS_OK) {
             return response()->json([
                 'success' => false,
-                'message' => 'NIS Pembayaran siswa belum terdaftar di sistem SIPDEI.',
-            ], 422);
+                'sipdei_status' => $billingState['sipdei_status'],
+                'message' => 'Pembayaran VA tidak dapat diproses: ' . $billingState['message'],
+            ], $billingState['sipdei_status'] === \App\Services\ChildPortalGateService::STATUS_NO_BILLS ? 422 : $billingState['http_status']);
         }
 
-        $sipdeiService = app(\App\Services\SipdeiBillingService::class);
-        if (! $sipdeiService->isConfigured()) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Layanan SIPDEI belum dikonfigurasi di server. Silakan hubungi Super Admin / Admin untuk mengisi API Key pada Pengaturan Sistem.',
-            ], 503);
+        $validBillsById = [];
+        foreach ($billingState['bills'] as $bill) {
+            $rawId = (int) ($bill['metadata']['sipdei_id'] ?? preg_replace('/\D/', '', (string) $bill['id']));
+            if ($rawId > 0) {
+                $validBillsById[$rawId] = $bill;
+            }
         }
+
+        foreach ($validated['items'] as $reqItem) {
+            $reqId = (int) $reqItem['id'];
+            $reqBayar = (int) $reqItem['bayar'];
+            if (!isset($validBillsById[$reqId])) {
+                return response()->json([
+                    'success' => false,
+                    'sipdei_status' => \App\Services\ChildPortalGateService::STATUS_OK,
+                    'message' => 'Item tagihan #' . $reqId . ' tidak ditemukan atau bukan milik siswa yang dipilih.',
+                ], 422);
+            }
+            $billObj = $validBillsById[$reqId];
+            $remaining = (int) ($billObj['remaining_amount'] ?? $billObj['amount'] ?? 0);
+            if (strtoupper((string) ($billObj['status'] ?? '')) === 'PAID' || $remaining <= 0) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Tagihan #' . $reqId . ' sudah berstatus lunas.',
+                ], 422);
+            }
+            if ($reqBayar > $remaining) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Nominal bayar untuk tagihan #' . $reqId . ' melebihi sisa tagihan (Rp ' . number_format($remaining, 0, ',', '.') . ').',
+                ], 422);
+            }
+        }
+
+        $nisPembayaran = $billingState['sipdei_meta']['nis_pembayaran'] ?? $student->resolvePaymentIdentifier();
+        $sipdeiService = app(\App\Contracts\SipdeiProviderInterface::class);
 
         $result = $sipdeiService->createVaPayment(
             (string) $nisPembayaran,
@@ -4045,6 +4039,70 @@ class StudentParentPortalController extends Controller
             $result['data']['nis_pembayaran'] = (string) $nisPembayaran;
             $result['data']['expired_at'] = $result['data']['expired_at'] ?? $result['data']['expired_date'] ?? null;
             $result['data']['panduan_pembayaran_pdf'] = $result['data']['panduan_pembayaran_pdf'] ?? $result['data']['panduan_url'] ?? null;
+        }
+
+        $statusCode = $result['status_code'] ?? ($result['success'] ? 200 : 422);
+        return response()->json($result, $statusCode >= 200 && $statusCode < 600 ? $statusCode : 500);
+    }
+
+    /**
+     * Konfirmasi pembayaran VA khusus mode simulasi (mengubah JSON fixture simulasi via backend).
+     * Ditolak keras di luar environment `simulation`.
+     */
+    public function confirmSimulatedVaPayment(Request $request): JsonResponse
+    {
+        if (! app()->environment('simulation') || strtolower((string) config('services.sipdei.provider', 'http')) !== 'json') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Endpoint simulasi pembayaran hanya tersedia pada environment simulation dengan JSON provider.',
+            ], 403);
+        }
+
+        $user = $request->user();
+        if ($user) {
+            $isParent = \App\Models\ParentModel::query()->where('user_id', $user->id)->exists()
+                || $user->hasAnyRole(['Orang Tua', 'orang_tua', 'Parent', 'parent', 'wali', 'Wali Murid']);
+            $isStudent = \App\Models\Student::query()->where('user_id', $user->id)->exists()
+                || $user->hasAnyRole(['Siswa', 'siswa', 'Student', 'student']);
+            $isPrivilegedStaff = $user->hasAnyRole(['Super Admin', 'super_admin', 'Admin', 'admin', 'Yayasan', 'yayasan', 'Tata Usaha', 'tu', 'Operator', 'operator']);
+
+            if (! $isParent && ! $isStudent && ! $isPrivilegedStaff) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Akses ditolak.',
+                ], 403);
+            }
+        }
+
+        $student = $this->getStudentContext($request);
+        if (! $student) {
+            return response()->json(['success' => false, 'message' => 'Data siswa tidak ditemukan.'], 404);
+        }
+
+        $validated = $request->validate([
+            'reference' => ['nullable', 'string', 'max:120'],
+        ]);
+
+        $provider = app(\App\Contracts\SipdeiProviderInterface::class);
+        if (! $provider instanceof \App\Services\SipdeiSimulationJsonProvider) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Provider pembayaran simulasi tidak aktif.',
+            ], 403);
+        }
+
+        $nisPembayaran = $student->resolvePaymentIdentifier();
+        if (! $nisPembayaran) {
+            return response()->json([
+                'success' => false,
+                'message' => 'NIS pembayaran siswa belum terdaftar.',
+            ], 422);
+        }
+
+        $result = $provider->confirmSimulatedPayment((string) $nisPembayaran, $validated['reference'] ?? null);
+        if (! empty($result['success'])) {
+            $gateService = app(\App\Services\ChildPortalGateService::class);
+            $result['portal_gate'] = $gateService->evaluatePortalAccess($student, true);
         }
 
         $statusCode = $result['status_code'] ?? ($result['success'] ? 200 : 422);
@@ -4840,8 +4898,8 @@ class StudentParentPortalController extends Controller
             ];
         }
 
-        // 3. Fallback TU & Operator Unit Pendidikan jika belum ada kontak Wali Kelas atau Guru Mapel
-        if (! $hasPrimaryTeacher && $resolvedUnitId) {
+        // 3. Staf TU & Operator Unit Pendidikan santri (tersedia untuk konsultasi administrasi santri)
+        if ($resolvedUnitId) {
             $unitAdminEmployees = Employee::query()
                 ->with(['user.roles', 'position'])
                 ->where('unit_id', $resolvedUnitId)
@@ -4941,7 +4999,18 @@ class StudentParentPortalController extends Controller
         $cacheKey = 'valid_chat_contact_v2_' . $student->id . '_' . $teacherUserId;
         return \Illuminate\Support\Facades\Cache::remember($cacheKey, 60, function () use ($student, $teacherUserId) {
             $contactsMap = $this->buildStudentChatContactsMap($student);
-            return isset($contactsMap[$teacherUserId]);
+            if (isset($contactsMap[$teacherUserId])) {
+                return true;
+            }
+
+            // Izinkan jika terdapat riwayat pesan resmi antara staf internal/guru dan santri/ortu ini
+            return PortalMessage::query()
+                ->where('student_id', $student->id)
+                ->where(function ($q) use ($teacherUserId) {
+                    $q->where('sender_user_id', $teacherUserId)
+                        ->orWhere('recipient_user_id', $teacherUserId);
+                })
+                ->exists();
         });
     }
 

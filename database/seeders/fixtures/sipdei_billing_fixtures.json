@@ -1,0 +1,284 @@
+{
+  "schema_version": "1.0",
+  "provider": "sipdei_simulation_json",
+  "tahun_ajaran": "2026/2027",
+  "students": {
+    "PAY260101001": {
+      "mode": "ok",
+      "nama_lengkap": "Muhammad Arkan",
+      "tahun_ajaran": "2026/2027",
+      "tagihan": [
+        {
+          "id_log_tagihan_siswa": 910101,
+          "id_item_pembayaran": 1,
+          "item_pembayaran": "SPP Bulanan SDIT",
+          "waktu_pembayaran": "BULANAN",
+          "tahun_ajaran": "2026/2027",
+          "bulan_tagihan": "2026-11",
+          "bulan_tagihan_FY": "November 2026",
+          "due_date": "2026-11-10",
+          "total_biaya": 650000,
+          "dibayar": 0,
+          "sisa_tagihan": 650000,
+          "status_tagihan": "BELUM",
+          "payment_history": []
+        }
+      ]
+    },
+    "PAY260101002": {
+      "mode": "ok",
+      "nama_lengkap": "Aisyah Humaira",
+      "tahun_ajaran": "2026/2027",
+      "tagihan": [
+        {
+          "id_log_tagihan_siswa": 910102,
+          "id_item_pembayaran": 1,
+          "item_pembayaran": "SPP Bulanan SDIT",
+          "waktu_pembayaran": "BULANAN",
+          "tahun_ajaran": "2026/2027",
+          "bulan_tagihan": "2026-11",
+          "bulan_tagihan_FY": "November 2026",
+          "due_date": "2026-11-10",
+          "total_biaya": 650000,
+          "dibayar": 650000,
+          "sisa_tagihan": 0,
+          "status_tagihan": "SUDAH",
+          "payment_history": [
+            {
+              "transaction_id": "TX-SIM-20261105-910102",
+              "payment_reference": "SIM-VA-20261105-A1B2",
+              "receipt_number": "RCP-SIM-910102",
+              "bank": "BSI",
+              "amount": 650000,
+              "paid_at": "2026-11-05T08:30:00+07:00",
+              "status": "SUCCESS",
+              "notes": "Pembayaran SPP November 2026 lunas (Simulasi)"
+            }
+          ]
+        }
+      ]
+    },
+    "PAY260201001": {
+      "mode": "ok",
+      "nama_lengkap": "Fadhilaturrahman",
+      "tahun_ajaran": "2026/2027",
+      "tagihan": [
+        {
+          "id_log_tagihan_siswa": 910201,
+          "id_item_pembayaran": 2,
+          "item_pembayaran": "SPP Bulanan SMPIT",
+          "waktu_pembayaran": "BULANAN",
+          "tahun_ajaran": "2026/2027",
+          "bulan_tagihan": "2026-11",
+          "bulan_tagihan_FY": "November 2026",
+          "due_date": "2026-11-10",
+          "total_biaya": 750000,
+          "dibayar": 0,
+          "sisa_tagihan": 750000,
+          "status_tagihan": "BELUM",
+          "payment_history": []
+        }
+      ]
+    },
+    "PAY260201002": {
+      "mode": "ok",
+      "nama_lengkap": "Zahra Nabila",
+      "tahun_ajaran": "2026/2027",
+      "tagihan": [
+        {
+          "id_log_tagihan_siswa": 910202,
+          "id_item_pembayaran": 2,
+          "item_pembayaran": "SPP Bulanan SMPIT",
+          "waktu_pembayaran": "BULANAN",
+          "tahun_ajaran": "2026/2027",
+          "bulan_tagihan": "2026-11",
+          "bulan_tagihan_FY": "November 2026",
+          "due_date": "2026-11-10",
+          "total_biaya": 750000,
+          "dibayar": 750000,
+          "sisa_tagihan": 0,
+          "status_tagihan": "SUDAH",
+          "payment_history": [
+            {
+              "transaction_id": "TX-SIM-20261105-910202",
+              "payment_reference": "SIM-VA-20261105-C3D4",
+              "receipt_number": "RCP-SIM-910202",
+              "bank": "NAGARI",
+              "amount": 750000,
+              "paid_at": "2026-11-05T09:15:00+07:00",
+              "status": "SUCCESS",
+              "notes": "Pembayaran SPP November 2026 lunas (Simulasi)"
+            }
+          ]
+        }
+      ]
+    },
+    "PAY260301001": {
+      "mode": "ok",
+      "nama_lengkap": "Rizki Pratama",
+      "tahun_ajaran": "2026/2027",
+      "tagihan": [
+        {
+          "id_log_tagihan_siswa": 910301,
+          "id_item_pembayaran": 3,
+          "item_pembayaran": "SPP Bulanan SMAIT",
+          "waktu_pembayaran": "BULANAN",
+          "tahun_ajaran": "2026/2027",
+          "bulan_tagihan": "2026-11",
+          "bulan_tagihan_FY": "November 2026",
+          "due_date": "2026-11-10",
+          "total_biaya": 900000,
+          "dibayar": 0,
+          "sisa_tagihan": 900000,
+          "status_tagihan": "BELUM",
+          "payment_history": []
+        }
+      ]
+    },
+    "PAY260301002": {
+      "mode": "ok",
+      "nama_lengkap": "Salma Khairunnisa",
+      "tahun_ajaran": "2026/2027",
+      "tagihan": [
+        {
+          "id_log_tagihan_siswa": 910302,
+          "id_item_pembayaran": 3,
+          "item_pembayaran": "SPP Bulanan SMAIT",
+          "waktu_pembayaran": "BULANAN",
+          "tahun_ajaran": "2026/2027",
+          "bulan_tagihan": "2026-11",
+          "bulan_tagihan_FY": "November 2026",
+          "due_date": "2026-11-10",
+          "total_biaya": 900000,
+          "dibayar": 900000,
+          "sisa_tagihan": 0,
+          "status_tagihan": "SUDAH",
+          "payment_history": [
+            {
+              "transaction_id": "TX-SIM-20261105-910302",
+              "payment_reference": "SIM-VA-20261105-E5F6",
+              "receipt_number": "RCP-SIM-910302",
+              "bank": "BSI",
+              "amount": 900000,
+              "paid_at": "2026-11-05T10:00:00+07:00",
+              "status": "SUCCESS",
+              "notes": "Pembayaran SPP November 2026 lunas (Simulasi)"
+            }
+          ]
+        }
+      ]
+    },
+    "PAY260401001": {
+      "mode": "ok",
+      "nama_lengkap": "Hendra Saputra",
+      "tahun_ajaran": "2026/2027",
+      "tagihan": [
+        {
+          "id_log_tagihan_siswa": 910401,
+          "id_item_pembayaran": 4,
+          "item_pembayaran": "SPP & Asrama PONPES",
+          "waktu_pembayaran": "BULANAN",
+          "tahun_ajaran": "2026/2027",
+          "bulan_tagihan": "2026-11",
+          "bulan_tagihan_FY": "November 2026",
+          "due_date": "2026-11-10",
+          "total_biaya": 1250000,
+          "dibayar": 0,
+          "sisa_tagihan": 1250000,
+          "status_tagihan": "BELUM",
+          "payment_history": []
+        }
+      ]
+    },
+    "PAY260401002": {
+      "mode": "ok",
+      "nama_lengkap": "Ibrahim Al-Farizi",
+      "tahun_ajaran": "2026/2027",
+      "tagihan": [
+        {
+          "id_log_tagihan_siswa": 910402,
+          "id_item_pembayaran": 4,
+          "item_pembayaran": "SPP & Asrama PONPES",
+          "waktu_pembayaran": "BULANAN",
+          "tahun_ajaran": "2026/2027",
+          "bulan_tagihan": "2026-11",
+          "bulan_tagihan_FY": "November 2026",
+          "due_date": "2026-11-10",
+          "total_biaya": 1250000,
+          "dibayar": 1250000,
+          "sisa_tagihan": 0,
+          "status_tagihan": "SUDAH",
+          "payment_history": [
+            {
+              "transaction_id": "TX-SIM-20261105-910402",
+              "payment_reference": "SIM-VA-20261105-G7H8",
+              "receipt_number": "RCP-SIM-910402",
+              "bank": "BSI",
+              "amount": 1250000,
+              "paid_at": "2026-11-05T10:45:00+07:00",
+              "status": "SUCCESS",
+              "notes": "Pembayaran SPP & Asrama November 2026 lunas (Simulasi)"
+            }
+          ]
+        }
+      ]
+    },
+    "SIMTEST-PARTIAL-01": {
+      "mode": "ok",
+      "nama_lengkap": "Skenario Uji Partial",
+      "tahun_ajaran": "2026/2027",
+      "tagihan": [
+        {
+          "id_log_tagihan_siswa": 990001,
+          "id_item_pembayaran": 9,
+          "item_pembayaran": "SPP Bulanan Uji Partial",
+          "waktu_pembayaran": "BULANAN",
+          "tahun_ajaran": "2026/2027",
+          "bulan_tagihan": "2026-11",
+          "bulan_tagihan_FY": "November 2026",
+          "due_date": "2026-11-10",
+          "total_biaya": 800000,
+          "dibayar": 400000,
+          "sisa_tagihan": 400000,
+          "status_tagihan": "SEBAGIAN",
+          "payment_history": [
+            {
+              "transaction_id": "TX-SIM-PARTIAL-01",
+              "payment_reference": "SIM-VA-PARTIAL-01",
+              "receipt_number": "RCP-SIM-PARTIAL-01",
+              "bank": "BSI",
+              "amount": 400000,
+              "paid_at": "2026-11-03T11:00:00+07:00",
+              "status": "SUCCESS",
+              "notes": "Cicilan pertama SPP November 2026"
+            }
+          ]
+        }
+      ]
+    },
+    "SIMTEST-NOTFOUND-01": {
+      "mode": "nis_not_found",
+      "message": "NIS Pembayaran tidak ditemukan di SIPDEI atau daftar ulang belum disetujui."
+    },
+    "SIMTEST-AMBIGUOUS-01": {
+      "mode": "ambiguous_nis",
+      "message": "NIS Pembayaran menunjuk lebih dari satu data siswa di SIPDEI."
+    },
+    "SIMTEST-UNAVAILABLE-01": {
+      "mode": "service_unavailable",
+      "message": "Layanan SIPDEI sedang dalam pemeliharaan atau belum aktif."
+    },
+    "SIMTEST-AUTHERROR-01": {
+      "mode": "auth_error",
+      "message": "Autentikasi SIPDEI gagal (X-API-Key tidak valid)."
+    },
+    "SIMTEST-NOBILLS-01": {
+      "mode": "ok",
+      "nama_lengkap": "Skenario Uji Tanpa Tagihan",
+      "tahun_ajaran": "2026/2027",
+      "tagihan": []
+    }
+  },
+  "va_transactions": {}
+}
+
