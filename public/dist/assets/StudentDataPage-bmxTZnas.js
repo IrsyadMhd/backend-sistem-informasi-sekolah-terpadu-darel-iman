@@ -1,0 +1,1 @@
+import{X as e}from"./vendor-react-Bp-z2pEj.js";import{r as t}from"./vendor-motion-CVVtcqM6.js";var n=t();function r(){return(0,n.jsx)(`section`,{className:`mt-3`,children:(0,n.jsx)(`div`,{className:`min-w-0`,children:(0,n.jsx)(e,{})})})}export{r as default};

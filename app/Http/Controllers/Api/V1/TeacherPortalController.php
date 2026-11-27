@@ -252,11 +252,7 @@ class TeacherPortalController extends Controller
         $semester = Semester::query()
             ->where('academic_year_id', $academicYear->id)
             ->findOrFail($semesterId);
-        $subject = Subject::query()
-            ->where(fn (Builder $query) => $query
-                ->whereNull('unit_pendidikan_id')
-                ->orWhere('unit_pendidikan_id', $educationUnit->id))
-            ->findOrFail($subjectId);
+        $subject = Subject::query()->findOrFail($subjectId);
 
         $kurikulum = null;
         if (! empty($subject->kurikulum_id)) {

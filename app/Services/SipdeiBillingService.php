@@ -2,12 +2,13 @@
 
 namespace App\Services;
 
+use App\Contracts\SipdeiProviderInterface;
 use App\Models\Student;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
-class SipdeiBillingService
+class SipdeiBillingService implements SipdeiProviderInterface
 {
     protected string $baseUrl;
     protected ?string $apiKey;
@@ -100,11 +101,26 @@ class SipdeiBillingService
             $body = $response->json();
 
             if ($response->successful()) {
+                if (!is_array($body) || !isset($body['data']) || !is_array($body['data']) || !array_key_exists('tagihan', $body['data']) || !is_array($body['data']['tagihan'])) {
+                    Log::warning('SIPDEI Billing API invalid response structure', [
+                        'nis' => $cleanNis,
+                        'status' => $statusCode,
+                    ]);
+
+                    return [
+                        'success' => false,
+                        'status_code' => 502,
+                        'invalid_response' => true,
+                        'message' => 'Format respons dari server SIPDEI tidak valid.',
+                        'data' => null,
+                    ];
+                }
+
                 $result = [
                     'success' => true,
                     'status_code' => 200,
                     'message' => 'Data tagihan berhasil diambil dari SIPDEI.',
-                    'data' => $body['data'] ?? [],
+                    'data' => $body['data'],
                     'pagination' => $body['pagination'] ?? [
                         'total' => count($body['data']['tagihan'] ?? []),
                         'limit' => $queryParams['limit'] ?? 10,

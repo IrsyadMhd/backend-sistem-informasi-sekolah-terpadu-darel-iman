@@ -23,6 +23,7 @@ class LmsKisiKisiResource extends JsonResource
                 'esai' => 20,
             ],
             'status' => (bool) $this->status,
+            'unit_pendidikan_id' => $this->subject?->unit_pendidikan_id ?? $this->kelas?->unit_pendidikan_id,
 
             'mata_pelajaran_id' => $this->mata_pelajaran_id,
             'mata_pelajaran' => $this->whenLoaded('subject', function () {
@@ -30,6 +31,7 @@ class LmsKisiKisiResource extends JsonResource
                     'id' => $this->subject->id,
                     'name' => $this->subject->name,
                     'code' => $this->subject->code ?? null,
+                    'unit_pendidikan_id' => $this->subject->unit_pendidikan_id,
                 ];
             }),
 

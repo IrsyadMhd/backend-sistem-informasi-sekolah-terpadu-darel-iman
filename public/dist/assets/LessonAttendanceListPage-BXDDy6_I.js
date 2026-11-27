@@ -1,0 +1,1 @@
+import e from"./AttendanceWorkspacePage-BIp98NSr.js";export{e as default};

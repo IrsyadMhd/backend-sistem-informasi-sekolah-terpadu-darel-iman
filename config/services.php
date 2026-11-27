@@ -36,9 +36,12 @@ return [
     ],
 
     'sipdei' => [
+        'provider' => env('SIPDEI_PROVIDER', 'http'),
         'base_url' => rtrim(env('SIPDEI_BASE_URL', 'https://sipdei.dareliman.tech'), '/'),
         'api_key' => env('SIPDEI_API_KEY'),
         'cache_ttl' => (int) env('SIPDEI_CACHE_TTL', 600),
+        'simulation_fixture_path' => env('SIPDEI_SIMULATION_FIXTURE_PATH', storage_path('app/simulation/sipdei_billing_fixtures.json')),
+        'simulation_seed_path' => database_path('seeders/fixtures/sipdei_billing_fixtures.json'),
     ],
 
 ];

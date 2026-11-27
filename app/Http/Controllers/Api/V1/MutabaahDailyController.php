@@ -81,6 +81,13 @@ class MutabaahDailyController extends Controller
 
     private function authorizeView(Request $request): void
     {
-        abort_unless($request->user()->hasRole('Super Admin') || $request->user()->can('mutabaah.daily.view'), 403);
+        $u = $request->user();
+        abort_unless(
+            $u->hasRole('Super Admin')
+            || $u->can('mutabaah.daily.view')
+            || $u->can('teacher.mutabaah.view')
+            || $u->can('tahfizh.mutabaah_yaumiyah'),
+            403
+        );
     }
 }

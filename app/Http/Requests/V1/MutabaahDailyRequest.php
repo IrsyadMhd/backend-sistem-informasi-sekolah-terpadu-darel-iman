@@ -18,7 +18,11 @@ class MutabaahDailyRequest extends FormRequest
             default => 'mutabaah.daily.view',
         };
 
-        return $user && ($user->hasRole('Super Admin') || $user->can($permission));
+        return $user && (
+            $user->hasRole('Super Admin')
+            || $user->can($permission)
+            || ($permission !== 'mutabaah.daily.reopen' && $user->can('tahfizh.mutabaah_yaumiyah'))
+        );
     }
 
     public function rules(): array

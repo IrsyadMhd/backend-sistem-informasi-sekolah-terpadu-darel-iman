@@ -58,6 +58,19 @@ class LmsUjianService
             }
         }
 
+        // Fallback: inherit from kisi-kisi or assign first available employee
+        if (empty($data['guru_id'])) {
+            if (! empty($data['kisi_kisi_id'])) {
+                $kisi = LmsKisiKisi::find($data['kisi_kisi_id']);
+                if ($kisi && ! empty($kisi->guru_id)) {
+                    $data['guru_id'] = $kisi->guru_id;
+                }
+            }
+            if (empty($data['guru_id'])) {
+                $data['guru_id'] = Employee::value('id');
+            }
+        }
+
         $ujian = $this->ujianRepository->create($data);
 
         Log::info('[AUDIT LOG] Membuat Sesi CBT / Ujian Online Baru', [

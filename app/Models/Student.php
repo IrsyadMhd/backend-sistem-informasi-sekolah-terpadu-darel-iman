@@ -37,6 +37,12 @@ class Student extends Model
         'photo',
         'photo_thumb',
         'is_active',
+        'portal_gate_unlocked',
+        'portal_gate_unlocked_until',
+        'portal_gate_unlock_reason',
+        'portal_gate_unlocked_by',
+        'portal_gate_snapshot',
+        'portal_gate_synced_at',
         'tahun_masuk',
         'metadata',
         'created_by',
@@ -48,6 +54,10 @@ class Student extends Model
         return [
             'birth_date' => 'date',
             'is_active' => 'boolean',
+            'portal_gate_unlocked' => 'boolean',
+            'portal_gate_unlocked_until' => 'datetime',
+            'portal_gate_snapshot' => 'array',
+            'portal_gate_synced_at' => 'datetime',
             'metadata' => 'array',
         ];
     }
@@ -85,6 +95,23 @@ class Student extends Model
     public function educationUnit()
     {
         return $this->belongsTo(EducationUnit::class, 'unit_id');
+    }
+
+    /**
+     * Check whether an admin/operator/TU manually unlocked this student's portal gate.
+     */
+    public function hasActivePortalGateOverride(?\Carbon\Carbon $now = null): bool
+    {
+        if (! $this->portal_gate_unlocked) {
+            return false;
+        }
+        if (! $this->portal_gate_unlocked_until) {
+            return true;
+        }
+
+        $ref = $now ?? \Carbon\Carbon::now(config('portal_gate.timezone', 'Asia/Jakarta'));
+
+        return $ref->lessThanOrEqualTo($this->portal_gate_unlocked_until);
     }
 
     /**

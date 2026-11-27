@@ -18,6 +18,7 @@ class LoginRequest extends FormRequest
             // `email` tetap diterima sebagai nama field legacy untuk client lama.
             'email' => ['nullable', 'string', 'required_without:identifier'],
             'password' => ['required', 'string', 'min:8'],
+            'portal_type' => ['nullable', 'string', 'in:admin,employee,student,parent,alumni'],
             'device_name' => ['nullable', 'string', 'max:150'],
         ];
     }

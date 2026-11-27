@@ -1,0 +1,1 @@
+import"./rolldown-runtime-B0Z9INg1.js";import{w as e}from"./vendor-chart-GWd2sx88.js";import{r as t}from"./vendor-motion-CVVtcqM6.js";e();var n=t();function r({children:e,className:t=``,maxWidth:r=`max-w-7xl`,maxW:i=void 0}){let a=i?i.startsWith(`max-w-`)?i:`max-w-${i}`:r;return(0,n.jsx)(`div`,{className:`mx-auto w-full ${a} ${t}`,children:e})}export{r as t};

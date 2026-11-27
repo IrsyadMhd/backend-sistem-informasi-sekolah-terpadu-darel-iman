@@ -18,7 +18,9 @@ return Application::configure(basePath: dirname(__DIR__))
             'permission' => \Spatie\Permission\Middleware\PermissionMiddleware::class,
             'role_or_permission' => \Spatie\Permission\Middleware\RoleOrPermissionMiddleware::class,
             'foundation.readonly' => \App\Http\Middleware\EnsureFoundationReadOnly::class,
+            'child.portal.gate' => \App\Http\Middleware\ChildPortalPaymentGateMiddleware::class,
         ]);
+        $middleware->prependToGroup('api', \App\Http\Middleware\ApplySimulationClock::class);
         $middleware->prependToGroup('api', \App\Http\Middleware\ExtractBearerTokenFromQuery::class);
         $middleware->appendToGroup('api', \App\Http\Middleware\EnsureFoundationReadOnly::class);
     })

@@ -262,12 +262,12 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::prefix('parent/mutabaah')->group(function () {
         Route::get('/children', [MutabaahPortalController::class, 'children']);
-        Route::post('/{dailyHeaderId}/signature', [MutabaahPortalController::class, 'signature'])->whereUuid('dailyHeaderId');
-        Route::get('/{studentId}/history', [MutabaahPortalController::class, 'parentHistory'])->whereUuid('studentId');
-        Route::get('/{studentId}/weekly-pdf', [MutabaahPortalController::class, 'exportWeeklyPdf'])->whereUuid('studentId');
-        Route::get('/{studentId}', [MutabaahPortalController::class, 'parentOverview'])->whereUuid('studentId');
+        Route::post('/{dailyHeaderId}/signature', [MutabaahPortalController::class, 'signature'])->whereUuid('dailyHeaderId')->middleware('child.portal.gate');
+        Route::get('/{studentId}/history', [MutabaahPortalController::class, 'parentHistory'])->whereUuid('studentId')->middleware('child.portal.gate');
+        Route::get('/{studentId}/weekly-pdf', [MutabaahPortalController::class, 'exportWeeklyPdf'])->whereUuid('studentId')->middleware('child.portal.gate');
+        Route::get('/{studentId}', [MutabaahPortalController::class, 'parentOverview'])->whereUuid('studentId')->middleware('child.portal.gate');
     });
-    Route::prefix('student/mutabaah')->group(function () {
+    Route::prefix('student/mutabaah')->middleware('child.portal.gate')->group(function () {
         Route::get('/', [MutabaahPortalController::class, 'studentOverview']);
         Route::get('/history', [MutabaahPortalController::class, 'studentHistory']);
         Route::get('/weekly-pdf', [MutabaahPortalController::class, 'exportOwnWeeklyPdf']);
@@ -417,23 +417,25 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::put('/vocabulary/banks/{id}/approve-divisi', [VocabularyController::class, 'approveByDivisi']);
     Route::get('/vocabulary/submissions', [VocabularyController::class, 'submissions']);
     Route::post('/vocabulary/submissions', [VocabularyController::class, 'storeSubmission']);
-    Route::get('/dashboard/waka-kurikulum', [WakaKurikulumDashboardController::class, 'index'])
-        ->middleware('can:dashboard.waka-kurikulum.view');
-    Route::get('/dashboard/waka-kesiswaan', [WakaKesiswaanDashboardController::class, 'index'])
-        ->middleware('can:dashboard.waka-kesiswaan.view');
-    Route::get('/dashboard/tata-usaha', [TataUsahaDashboardController::class, 'index'])
-        ->middleware('can:dashboard.tata-usaha.view');
-    Route::get('/dashboard/tata-usaha/kpi/{type}', [TataUsahaDashboardController::class, 'kpiDetail'])
-        ->middleware('can:dashboard.tata-usaha.view');
-    Route::get('/dashboard/wali-kelas', [WaliKelasDashboardController::class, 'index'])
-        ->middleware('permission:homeroom_attendance.dashboard|attendance.homeroom.dashboard');
-    Route::get('/dashboard/guru-tahfizh', [GuruTahfizhDashboardController::class, 'index'])
-        ->middleware('permission:dashboard.guru-tahfizh.view|dashboard.kepala-sekolah.view');
-    Route::get('/dashboard/guru-bk', [GuruBkDashboardController::class, 'index'])
-        ->middleware('can:dashboard.guru-bk.view');
-    Route::get('/dashboard/operator', [OperatorDashboardController::class, 'index'])
-        ->middleware('can:dashboard.operator.view');
-    Route::get('/dashboard/musyrif', [MusyrifModuleController::class, 'dashboard']);
+    foreach (['dashboard', 'v1/dashboard'] as $dashPrefix) {
+        Route::get("/{$dashPrefix}/waka-kurikulum", [WakaKurikulumDashboardController::class, 'index'])
+            ->middleware('can:dashboard.waka-kurikulum.view');
+        Route::get("/{$dashPrefix}/waka-kesiswaan", [WakaKesiswaanDashboardController::class, 'index'])
+            ->middleware('can:dashboard.waka-kesiswaan.view');
+        Route::get("/{$dashPrefix}/tata-usaha", [TataUsahaDashboardController::class, 'index'])
+            ->middleware('can:dashboard.tata-usaha.view');
+        Route::get("/{$dashPrefix}/tata-usaha/kpi/{type}", [TataUsahaDashboardController::class, 'kpiDetail'])
+            ->middleware('can:dashboard.tata-usaha.view');
+        Route::get("/{$dashPrefix}/wali-kelas", [WaliKelasDashboardController::class, 'index'])
+            ->middleware('permission:homeroom_attendance.dashboard|attendance.homeroom.dashboard');
+        Route::get("/{$dashPrefix}/guru-tahfizh", [GuruTahfizhDashboardController::class, 'index'])
+            ->middleware('permission:dashboard.guru-tahfizh.view|dashboard.kepala-sekolah.view');
+        Route::get("/{$dashPrefix}/guru-bk", [GuruBkDashboardController::class, 'index'])
+            ->middleware('can:dashboard.guru-bk.view');
+        Route::get("/{$dashPrefix}/operator", [OperatorDashboardController::class, 'index'])
+            ->middleware('can:dashboard.operator.view');
+        Route::get("/{$dashPrefix}/musyrif", [MusyrifModuleController::class, 'dashboard']);
+    }
     Route::get('/dashboard-v1', DashboardController::class)
         ->middleware('can:dashboard.view');
 
@@ -517,6 +519,8 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware('permission:student.create|sistem.master_data');
     Route::post('/students/generate-va-bsi', [StudentController::class, 'generateVaBsi'])
         ->middleware('permission:student.create|student.update|student.edit|academic.manage|sistem.master_data');
+    Route::post('/students/{student}/portal-gate-override', [StudentController::class, 'portalGateOverride'])
+        ->middleware('permission:student.update|student.edit|academic.manage|sistem.master_data');
     Route::apiResource('students', StudentController::class)->only(['index', 'show'])
         ->middleware('permission:student.view|student.view_all|kesiswaan.data_lengkap_siswa|foundation.student.view|sistem.master_data');
     Route::apiResource('students', StudentController::class)->only(['store'])
@@ -825,7 +829,7 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     // Rute Master Hak Akses (Role & Permission — Spatie)
-    Route::prefix('hak-akses')->middleware('permission:sistem.hak_akses|employee.role_access.manage')->group(function () {
+    Route::prefix('hak-akses')->middleware(['auth:sanctum', 'permission:sistem.hak_akses|employee.role_access.manage'])->group(function () {
         Route::get('/stats', [HakAksesController::class, 'stats']);
         Route::get('/navigation-options', [HakAksesController::class, 'navigationOptions']);
 
@@ -1371,41 +1375,42 @@ Route::middleware('auth:sanctum')->group(function () {
         // Parent & Student Portal Routes (/api/portal/*)
         Route::prefix('portal')->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent|Siswa|siswa|student')->group(function () {
             Route::get('/dashboard', [StudentParentPortalController::class, 'dashboard']);
-            Route::get('/today-live-timeline', [StudentParentPortalController::class, 'todayLiveTimeline']);
-            Route::get('/parent/students/{id}/live-activity', [StudentParentPortalController::class, 'todayLiveTimeline']);
+            Route::get('/access-status', [StudentParentPortalController::class, 'accessStatus']);
+            Route::get('/today-live-timeline', [StudentParentPortalController::class, 'todayLiveTimeline'])->middleware('child.portal.gate');
+            Route::get('/parent/students/{id}/live-activity', [StudentParentPortalController::class, 'todayLiveTimeline'])->middleware('child.portal.gate');
             Route::get('/children', [StudentParentPortalController::class, 'children']);
             Route::put('/children/{childId}/password', [StudentParentPortalController::class, 'updateChildPassword'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent');
             Route::post('/children/{childId}/photo', [StudentParentPortalController::class, 'updateChildPhoto'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent|Siswa|siswa|student');
              Route::get('/profile', [StudentParentPortalController::class, 'profile']);
              Route::get('/attendance-qr', [StudentParentPortalController::class, 'attendanceQr']);
-             Route::get('/schedules', [StudentParentPortalController::class, 'schedules']);
+             Route::get('/schedules', [StudentParentPortalController::class, 'schedules'])->middleware('child.portal.gate');
              Route::get('/dormitory-permits', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'portalIndex']);
              Route::post('/dormitory-permits/apply', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'portalApply'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent|Siswa|siswa|student');
              Route::post('/dormitory-permits/return-dropoff', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'portalReturnDropoff'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent|Siswa|siswa|student');
              Route::post('/dormitory-permits/{permit}/request-extension', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'portalRequestExtension'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent|Siswa|siswa|student');
              Route::get('/academic-calendar', [StudentParentPortalController::class, 'academicCalendar']);
-            Route::get('/attendance', [StudentParentPortalController::class, 'attendance']);
+            Route::get('/attendance', [StudentParentPortalController::class, 'attendance'])->middleware('child.portal.gate');
             Route::get('/gate-attendance/today', [StudentParentPortalController::class, 'gateAttendanceToday']);
             Route::post('/gate-attendance/tap', [StudentParentPortalController::class, 'gateAttendanceTap']);
             Route::post('/permissions', [StudentParentPortalController::class, 'submitPermission'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent');
             Route::get('/permissions', [StudentParentPortalController::class, 'permissionsHistory']);
-            Route::get('/materials', [StudentParentPortalController::class, 'materials']);
-            Route::get('/assignments', [StudentParentPortalController::class, 'assignments']);
-            Route::post('/assignments/{id}/submit', [StudentParentPortalController::class, 'submitAssignment'])->middleware('role:Siswa|siswa|student|Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent');
-            Route::get('/grades', [StudentParentPortalController::class, 'grades']);
-            Route::get('/tahfizh', [StudentParentPortalController::class, 'tahfizh']);
-            Route::post('/tahfizh/murajaah', [StudentParentPortalController::class, 'submitMurajaah'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent|Siswa|siswa|student');
-            Route::get('/mutabaah', [StudentParentPortalController::class, 'mutabaah']);
-            Route::post('/mutabaah', [StudentParentPortalController::class, 'saveMutabaahStudent'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent');
-            Route::get('/mutabaah/weekly-pdf', [MutabaahPortalController::class, 'exportPortalWeeklyPdf']);
-            Route::get('/children/{studentId}/worship-input', [ParentWorshipInputController::class, 'context'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent');
-            Route::post('/children/{studentId}/worship-input', [ParentWorshipInputController::class, 'store'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent');
-            Route::get('/children/{studentId}/tahfizh-achievement', [ParentWorshipInputController::class, 'tahfizhSummary'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent');
-            Route::get('/student-notes', [StudentParentPortalController::class, 'studentNotes']);
-            Route::post('/student-notes/{id}/sign', [StudentParentPortalController::class, 'signStudentNote'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent');
-            Route::get('/discipline-summary', [StudentParentPortalController::class, 'disciplineSummary']);
-            Route::get('/children/{studentId}/discipline-summary', [StudentParentPortalController::class, 'disciplineSummary']);
-            Route::get('/achievements', [StudentParentPortalController::class, 'achievements']);
+            Route::get('/materials', [StudentParentPortalController::class, 'materials'])->middleware('child.portal.gate');
+            Route::get('/assignments', [StudentParentPortalController::class, 'assignments'])->middleware('child.portal.gate');
+            Route::post('/assignments/{id}/submit', [StudentParentPortalController::class, 'submitAssignment'])->middleware(['role:Siswa|siswa|student|Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent', 'child.portal.gate']);
+            Route::get('/grades', [StudentParentPortalController::class, 'grades'])->middleware('child.portal.gate');
+            Route::get('/tahfizh', [StudentParentPortalController::class, 'tahfizh'])->middleware('child.portal.gate');
+            Route::post('/tahfizh/murajaah', [StudentParentPortalController::class, 'submitMurajaah'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent|Siswa|siswa|student', 'child.portal.gate']);
+            Route::get('/mutabaah', [StudentParentPortalController::class, 'mutabaah'])->middleware('child.portal.gate');
+            Route::post('/mutabaah', [StudentParentPortalController::class, 'saveMutabaahStudent'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent', 'child.portal.gate']);
+            Route::get('/mutabaah/weekly-pdf', [MutabaahPortalController::class, 'exportPortalWeeklyPdf'])->middleware('child.portal.gate');
+            Route::get('/children/{studentId}/worship-input', [ParentWorshipInputController::class, 'context'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent', 'child.portal.gate']);
+            Route::post('/children/{studentId}/worship-input', [ParentWorshipInputController::class, 'store'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent', 'child.portal.gate']);
+            Route::get('/children/{studentId}/tahfizh-achievement', [ParentWorshipInputController::class, 'tahfizhSummary'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent', 'child.portal.gate']);
+            Route::get('/student-notes', [StudentParentPortalController::class, 'studentNotes'])->middleware('child.portal.gate');
+            Route::post('/student-notes/{id}/sign', [StudentParentPortalController::class, 'signStudentNote'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent', 'child.portal.gate']);
+            Route::get('/discipline-summary', [StudentParentPortalController::class, 'disciplineSummary'])->middleware('child.portal.gate');
+            Route::get('/children/{studentId}/discipline-summary', [StudentParentPortalController::class, 'disciplineSummary'])->middleware('child.portal.gate');
+            Route::get('/achievements', [StudentParentPortalController::class, 'achievements'])->middleware('child.portal.gate');
             Route::get('/announcements', [StudentParentPortalController::class, 'announcements']);
             Route::patch('/school-information/read-all', [StudentParentPortalController::class, 'markAllSchoolInformationRead']);
             Route::patch('/school-information/{informationId}/state', [StudentParentPortalController::class, 'updateSchoolInformationState']);
@@ -1413,8 +1418,9 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('/notifications/mark-all-read', [StudentParentPortalController::class, 'markAllNotificationsRead']);
             Route::get('/bills', [StudentParentPortalController::class, 'bills']);
             Route::post('/bills/pay-va', [StudentParentPortalController::class, 'createVaPayment']);
-            Route::get('/reports', [StudentParentPortalController::class, 'reports']);
-            Route::get('/reports/{id}/download', [StudentParentPortalController::class, 'downloadReport']);
+            Route::post('/bills/simulate-pay-confirm', [StudentParentPortalController::class, 'confirmSimulatedVaPayment']);
+            Route::get('/reports', [StudentParentPortalController::class, 'reports'])->middleware('child.portal.gate');
+            Route::get('/reports/{id}/download', [StudentParentPortalController::class, 'downloadReport'])->middleware('child.portal.gate');
 
             // Parent Chat Routes
             Route::get('/chat/contacts', [StudentParentPortalController::class, 'chatContacts']);
@@ -1422,13 +1428,13 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('/chat/{teacherUserId}', [StudentParentPortalController::class, 'chatMessages']);
             Route::post('/chat/{teacherUserId}', [StudentParentPortalController::class, 'sendChatMessage']);
 
-            Route::get('/lms/exams', [StudentParentPortalController::class, 'examOverview']);
-            Route::get('/exam-grids', [StudentParentPortalController::class, 'examGrids']);
-            Route::get('/bank-soal', [StudentParentPortalController::class, 'bankSoal']);
-            Route::get('/results', [StudentParentPortalController::class, 'results']);
-            Route::post('/lms/exams/{id}/start', [StudentParentPortalController::class, 'startExam'])->middleware('role:Siswa|siswa|student|Orang Tua|orang_tua|parent|Wali|wali|Super Admin|super_admin|Admin|admin');
-            Route::post('/lms/exam-sessions/{sesiId}/answers', [StudentParentPortalController::class, 'saveExamAnswers'])->middleware('role:Siswa|siswa|student|Orang Tua|orang_tua|parent|Wali|wali|Super Admin|super_admin|Admin|admin');
-            Route::post('/lms/exam-sessions/{sesiId}/finish', [StudentParentPortalController::class, 'finishExam'])->middleware('role:Siswa|siswa|student|Orang Tua|orang_tua|parent|Wali|wali|Super Admin|super_admin|Admin|admin');
+            Route::get('/lms/exams', [StudentParentPortalController::class, 'examOverview'])->middleware('child.portal.gate');
+            Route::get('/exam-grids', [StudentParentPortalController::class, 'examGrids'])->middleware('child.portal.gate');
+            Route::get('/bank-soal', [StudentParentPortalController::class, 'bankSoal'])->middleware('child.portal.gate');
+            Route::get('/results', [StudentParentPortalController::class, 'results'])->middleware('child.portal.gate');
+            Route::post('/lms/exams/{id}/start', [StudentParentPortalController::class, 'startExam'])->middleware(['role:Siswa|siswa|student|Orang Tua|orang_tua|parent|Wali|wali|Super Admin|super_admin|Admin|admin', 'child.portal.gate']);
+            Route::post('/lms/exam-sessions/{sesiId}/answers', [StudentParentPortalController::class, 'saveExamAnswers'])->middleware(['role:Siswa|siswa|student|Orang Tua|orang_tua|parent|Wali|wali|Super Admin|super_admin|Admin|admin', 'child.portal.gate']);
+            Route::post('/lms/exam-sessions/{sesiId}/finish', [StudentParentPortalController::class, 'finishExam'])->middleware(['role:Siswa|siswa|student|Orang Tua|orang_tua|parent|Wali|wali|Super Admin|super_admin|Admin|admin', 'child.portal.gate']);
         });
 
         // Alumni Portal Routes (/api/portal/alumni/*)
@@ -1601,5 +1607,14 @@ Route::prefix('discipline')->middleware('auth:sanctum')->group(function () {
     Route::get('/principal-overview', [\App\Http\Controllers\Api\V1\DisciplineManagementController::class, 'principalOverview']);
     Route::get('/divisi-overview', [\App\Http\Controllers\Api\V1\DisciplineManagementController::class, 'divisiOverview']);
     Route::get('/foundation-overview', [\App\Http\Controllers\Api\V1\DisciplineManagementController::class, 'foundationOverview']);
+});
+
+// ==========================================
+// ACCELERATED SIMULATION CLOCK (HANYA ENVIRONMENT `simulation`)
+// ==========================================
+Route::prefix('simulation')->middleware('auth:sanctum')->group(function () {
+    Route::get('/clock', [\App\Http\Controllers\Api\V1\SimulationClockController::class, 'status']);
+    Route::post('/clock/control', [\App\Http\Controllers\Api\V1\SimulationClockController::class, 'control'])
+        ->middleware('role:Super Admin|Admin|Operator|Kepala Sekolah|Tata Usaha');
 });
 

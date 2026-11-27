@@ -13,10 +13,20 @@ class StoreLmsKisiKisiRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
+        $merges = [];
         if ($this->has('judul_kisi')) {
             $judul = trim((string) $this->judul_kisi);
             $judul = preg_replace('/\s+/', ' ', $judul);
-            $this->merge(['judul_kisi' => $judul]);
+            $merges['judul_kisi'] = $judul;
+        }
+
+        foreach (['kurikulum_id', 'cp_id', 'tp_id', 'kelas_id', 'semester_id', 'tahun_ajaran_id', 'guru_id', 'kompetensi_dasar'] as $field) {
+            if ($this->has($field) && $this->input($field) === '') {
+                $merges[$field] = null;
+            }
+        }
+        if (! empty($merges)) {
+            $this->merge($merges);
         }
     }
 

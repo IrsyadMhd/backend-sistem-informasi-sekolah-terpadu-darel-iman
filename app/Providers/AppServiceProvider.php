@@ -102,6 +102,26 @@ class AppServiceProvider extends ServiceProvider
         $this->app->bind(CapaianPembelajaranRepositoryInterface::class, CapaianPembelajaranRepository::class);
         $this->app->bind(LmsRaporRepositoryInterface::class, LmsRaporRepository::class);
         $this->app->bind(MutabaahRepositoryInterface::class, MutabaahRepository::class);
+
+        $this->app->bind(\App\Contracts\SipdeiProviderInterface::class, function () {
+            $provider = strtolower((string) config('services.sipdei.provider', 'http'));
+            if ($provider === 'json') {
+                if (! app()->environment('simulation')) {
+                    throw new \RuntimeException('SIPDEI JSON provider is strictly forbidden outside simulation environment.');
+                }
+                return new \App\Services\SipdeiSimulationJsonProvider();
+            }
+            if ($provider === 'http') {
+                return new \App\Services\SipdeiBillingService();
+            }
+            throw new \RuntimeException("Invalid SIPDEI provider configuration: [{$provider}].");
+        });
+
+        $this->app->extend(\Illuminate\Cache\RateLimiter::class, function ($limiter, $app) {
+            return new \App\Support\RealTimeRateLimiter(
+                $app->make('cache')->driver($app['config']->get('cache.limiter'))
+            );
+        });
     }
 
     /**
@@ -129,6 +149,52 @@ class AppServiceProvider extends ServiceProvider
             MutabaahSupervisorAssignment::class,
         ] as $model) {
             Gate::policy($model, MutabaahPolicy::class);
+        }
+
+        if ($this->app->environment('simulation')) {
+            $clock = app(\App\Services\Simulation\SimulationClockService::class);
+
+            \Illuminate\Support\Facades\Queue::before(function () use ($clock) {
+                $clock->applyToCarbon();
+            });
+            \Illuminate\Support\Facades\Queue::after(function () use ($clock) {
+                $clock->clearFromCarbon();
+            });
+
+            // Konsistensi waktu simulasi untuk Scheduler & Artisan Commands (termasuk nested commands)
+            $commandDepth = 0;
+            \Illuminate\Support\Facades\Event::listen(\Illuminate\Console\Events\CommandStarting::class, function ($event) use ($clock, &$commandDepth) {
+                if ($event->command === 'simulation:clock') {
+                    return;
+                }
+                if ($commandDepth === 0) {
+                    $clock->applyToCarbon();
+                }
+                $commandDepth++;
+            });
+            \Illuminate\Support\Facades\Event::listen(\Illuminate\Console\Events\CommandFinished::class, function ($event) use ($clock, &$commandDepth) {
+                if ($event->command === 'simulation:clock') {
+                    return;
+                }
+                $commandDepth = max(0, $commandDepth - 1);
+                if ($commandDepth === 0) {
+                    $clock->clearFromCarbon();
+                }
+            });
+
+            // Pisahkan waktu keamanan: PersonalAccessToken.last_used_at tetap memakai waktu nyata
+            PersonalAccessToken::saving(function (PersonalAccessToken $token) use ($clock) {
+                if ($clock->isEnabled()) {
+                    $real = $clock->realNow();
+                    if ($token->isDirty('last_used_at') && $token->last_used_at !== null) {
+                        $token->last_used_at = $real;
+                    }
+                    $token->updated_at = $real;
+                    if (! $token->exists) {
+                        $token->created_at = $real;
+                    }
+                }
+            });
         }
     }
 }

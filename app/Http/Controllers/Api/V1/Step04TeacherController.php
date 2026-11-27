@@ -20,13 +20,24 @@ class Step04TeacherController extends Controller
     {
         $date = ($request->date('date') ?: now())->startOfDay();
 
+        $schedules = [];
+        try {
+            $schedules = $this->teachingAttendance->todaySchedules($request->user(), $date);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            if ($request->user()?->hasAnyRole(['Super Admin', 'super_admin', 'Kepala Sekolah', 'kepala_sekolah', 'Divisi Pendidikan', 'divisi_pendidikan', 'Tata Usaha', 'tata_usaha', 'Admin', 'admin'])) {
+                $schedules = [];
+            } else {
+                throw $e;
+            }
+        }
+
         return response()->json([
             'success' => true,
             'data' => [
                 'date' => $date->toDateString(),
                 'server_time' => now()->toIso8601String(),
                 'timezone' => config('app.timezone'),
-                'schedules' => $this->teachingAttendance->todaySchedules($request->user(), $date),
+                'schedules' => $schedules,
             ],
         ]);
     }

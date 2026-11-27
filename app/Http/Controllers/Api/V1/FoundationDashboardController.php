@@ -62,6 +62,7 @@ class FoundationDashboardController extends Controller
      */
     public function unitDetail(string $id): JsonResponse
     {
+        $this->assertResourceUnitAccess($id);
         $data = $this->service->getUnitDetail($id);
 
         return response()->json([
@@ -117,7 +118,14 @@ class FoundationDashboardController extends Controller
         if ($request->filled('role_type')) {
             $roleType = strtolower((string) $request->query('role_type'));
             $operator = \Illuminate\Support\Facades\DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
-            if ($roleType === 'guru' || $roleType === 'teacher') {
+            if ($roleType === 'guru_pengajar') {
+                $query->where(function ($q) {
+                    $q->where('status_pegawai', 'like', '%Guru%')
+                      ->orWhereHas('position', function ($p) {
+                          $p->where('name', 'like', '%Guru%');
+                      });
+                });
+            } elseif ($roleType === 'guru' || $roleType === 'teacher') {
                 $query->where(function ($q) use ($operator) {
                     $q->whereHas('teacher')
                       ->orWhereHas('teachings')
@@ -143,10 +151,29 @@ class FoundationDashboardController extends Controller
             }
         }
 
+        $summaryRow = (clone $query)->toBase()->selectRaw("
+            COUNT(*) as total_emp,
+            SUM(CASE WHEN status IN ('aktif', 'Active') OR status IS NULL THEN 1 ELSE 0 END) as active_emp,
+            SUM(CASE WHEN status::text ILIKE '%cuti%' THEN 1 ELSE 0 END) as cuti_emp
+        ")->first();
+        $totalEmp = (int) ($summaryRow->total_emp ?? 0);
+        $activeEmp = (int) ($summaryRow->active_emp ?? 0);
+        $cutiEmp = (int) ($summaryRow->cuti_emp ?? 0);
+        $nonaktifEmp = max(0, $totalEmp - $activeEmp - $cutiEmp);
+
         $perPage = (int) $request->query('per_page', 15);
         $employees = $query->paginate($perPage);
 
-        return response()->json($employees);
+        return response()->json([
+            'status' => 'success',
+            'data' => $employees,
+            'summary' => [
+                'total' => $totalEmp,
+                'aktif' => $activeEmp,
+                'cuti' => $cutiEmp,
+                'nonaktif' => $nonaktifEmp,
+            ],
+        ]);
     }
 
     /**
@@ -233,10 +260,30 @@ class FoundationDashboardController extends Controller
             $query->where('gender', $request->query('gender'));
         }
 
+        $summaryRow = (clone $query)->toBase()->selectRaw("
+            COUNT(*) as total_students,
+            SUM(CASE WHEN gender IN ('male', 'L') THEN 1 ELSE 0 END) as total_male,
+            SUM(CASE WHEN gender IN ('female', 'P') THEN 1 ELSE 0 END) as total_female,
+            SUM(CASE WHEN is_active = true THEN 1 ELSE 0 END) as total_active
+        ")->first();
+        $totalStudents = (int) ($summaryRow->total_students ?? 0);
+        $totalMale = (int) ($summaryRow->total_male ?? 0);
+        $totalFemale = (int) ($summaryRow->total_female ?? 0);
+        $totalActive = (int) ($summaryRow->total_active ?? 0);
+
         $perPage = (int) $request->query('per_page', 15);
         $students = $query->paginate($perPage);
 
-        return response()->json($students);
+        return response()->json([
+            'status' => 'success',
+            'data' => $students,
+            'summary' => [
+                'total' => $totalStudents,
+                'male' => $totalMale,
+                'female' => $totalFemale,
+                'active' => $totalActive,
+            ],
+        ]);
     }
 
     /**
@@ -688,6 +735,9 @@ class FoundationDashboardController extends Controller
     public function structure(Request $request): JsonResponse
     {
         $unitId = $request->query('unit_id', 'all');
+        if ($unitId && $unitId !== 'all') {
+            $this->assertResourceUnitAccess((string) $unitId);
+        }
         $data = $this->service->getUnitStructure($unitId);
 
         return response()->json([
@@ -701,6 +751,7 @@ class FoundationDashboardController extends Controller
      */
     public function unitStructure(string $id): JsonResponse
     {
+        $this->assertResourceUnitAccess($id);
         $data = $this->service->getUnitStructure($id);
 
         return response()->json([
