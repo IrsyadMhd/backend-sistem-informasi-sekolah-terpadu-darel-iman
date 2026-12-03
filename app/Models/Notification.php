@@ -122,6 +122,8 @@ class Notification extends Model
                     ]);
 
                     \Illuminate\Support\Facades\Cache::forget("notif_unread:{$userId}");
+                    \Illuminate\Support\Facades\Cache::forget("notif_unread_v2:{$userId}");
+                    static::dispatchRemotePush($userId, $title, $body, $channel, $metadata);
                     return $notif;
                 } catch (\Throwable $e) {
                     \Illuminate\Support\Facades\Log::warning("Canonical notification deliver failed: " . $e->getMessage());
@@ -143,10 +145,74 @@ class Notification extends Model
             ]);
 
             \Illuminate\Support\Facades\Cache::forget("notif_unread:{$userId}");
+            static::dispatchRemotePush($userId, $title, $body, $channel, $metadata);
             return $notif;
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::warning("Legacy notification deliver failed: " . $e->getMessage());
             return null;
+        }
+    }
+
+    /**
+     * Kirim remote push notification melalui Expo Push API setelah HTTP response selesai,
+     * apabila pengguna memiliki Expo Push Token yang terdaftar di metadata.push_tokens.
+     */
+    protected static function dispatchRemotePush(string $userId, string $title, string $body, string $channel, array $metadata = []): void
+    {
+        if (app()->environment('testing')) {
+            return;
+        }
+
+        // Dispatch via self-hosted ntfy server when NTFY_ENABLED=true (works without Firebase)
+        \App\Services\NtfyPushService::dispatchAfterResponse($userId, $title, $body, $channel, $metadata);
+
+        try {
+            $user = User::query()->select(['id', 'metadata'])->find($userId);
+            $meta = is_array($user?->metadata) ? $user->metadata : [];
+            $tokenEntries = is_array($meta['push_tokens'] ?? null) ? $meta['push_tokens'] : [];
+
+            $expoTokens = collect($tokenEntries)
+                ->pluck('token')
+                ->filter(fn ($t) => is_string($t) && (str_starts_with($t, 'ExponentPushToken[') || str_starts_with($t, 'ExpoPushToken[')))
+                ->unique()
+                ->values()
+                ->all();
+
+            if (empty($expoTokens)) {
+                return;
+            }
+
+            $androidChannelId = match ($channel) {
+                'chat', 'chat_employee' => 'chat_messages_v2',
+                'schedule_10m', 'schedule_5m' => 'schedule_reminders',
+                default => 'student_activities',
+            };
+
+            $messages = array_map(fn ($token) => [
+                'to' => $token,
+                'sound' => 'default',
+                'title' => $title,
+                'body' => $body,
+                'channelId' => $androidChannelId,
+                'priority' => 'high',
+                'data' => array_merge($metadata, [
+                    'channel' => $channel,
+                    'title' => $title,
+                    'body' => $body,
+                ]),
+            ], $expoTokens);
+
+            app()->terminating(function () use ($messages) {
+                try {
+                    \Illuminate\Support\Facades\Http::timeout(4)
+                        ->acceptJson()
+                        ->post('https://exp.host/--/api/v2/push/send', $messages);
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('Expo remote push gagal dikirim: ' . $e->getMessage());
+                }
+            });
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Prepare remote push gagal: ' . $e->getMessage());
         }
     }
 

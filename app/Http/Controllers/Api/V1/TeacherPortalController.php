@@ -675,7 +675,7 @@ class TeacherPortalController extends Controller
             ->limit(100)
             ->get();
 
-        return $rawLogs->map(function ($row) {
+        $gateLogs = $rawLogs->map(function ($row) {
             $dateObj = Carbon::parse($row->attendance_date);
             $checkIn = $row->check_in_time ? Carbon::parse($row->check_in_time) : null;
             $checkOut = $row->check_out_time ? Carbon::parse($row->check_out_time) : null;
@@ -695,12 +695,59 @@ class TeacherPortalController extends Controller
                 'check_in' => $checkIn ? $checkIn->format('H:i') : null,
                 'check_out' => $checkOut ? $checkOut->format('H:i') : null,
                 'duration' => $duration,
-                'status' => $row->status ?? 'HADIR',
+                'status' => ucfirst(strtolower((string) ($row->status ?? 'Hadir'))),
                 'method' => $row->attendance_method ?? ($metadata['method'] ?? 'RFID Tap'),
                 'device' => $metadata['device'] ?? ($row->location ?? 'Gate Utama'),
                 'location' => $row->location ?? ($metadata['location'] ?? 'Kampus Utama'),
             ];
         })->all();
+
+        $teachingQuery = \App\Models\TeachingAttendance::query()
+            ->with(['schedule.kelas:id,nama_kelas', 'schedule.subject:id,name'])
+            ->where(function ($q) use ($employeeId, $userId) {
+                if ($employeeId) {
+                    $q->where('employee_id', $employeeId);
+                }
+                if ($userId) {
+                    $q->orWhere('created_by', $userId);
+                }
+            });
+
+        if ($month) {
+            $teachingQuery->where('attendance_date', 'like', $month . '%');
+        }
+
+        $teachingLogs = $teachingQuery->orderByDesc('attendance_date')
+            ->orderByDesc('check_in_at')
+            ->limit(100)
+            ->get()
+            ->map(function ($row) {
+                $dateObj = Carbon::parse($row->attendance_date);
+                $checkIn = $row->check_in_at ? Carbon::parse($row->check_in_at) : null;
+                $kelasName = $row->schedule?->kelas?->nama_kelas ?? 'Rombel';
+                $subjectName = $row->schedule?->subject?->name ?? 'Mata Pelajaran';
+
+                return [
+                    'id' => 'kbm-' . $row->id,
+                    'date' => $dateObj->toDateString(),
+                    'attendance_date' => $dateObj->toDateString(),
+                    'day' => $dateObj->translatedFormat('l'),
+                    'check_in_time' => $row->check_in_at,
+                    'check_out_time' => null,
+                    'check_in' => $checkIn ? $checkIn->format('H:i') : '-',
+                    'check_out' => '-',
+                    'duration' => 'Sesi KBM',
+                    'status' => ucfirst(strtolower((string) ($row->status ?? 'Hadir'))),
+                    'method' => 'Absensi KBM (' . ($row->attendance_method ?? 'portal') . ')',
+                    'device' => $kelasName,
+                    'location' => $kelasName . ' • ' . $subjectName,
+                ];
+            })->all();
+
+        $merged = array_merge($gateLogs, $teachingLogs);
+        usort($merged, fn ($a, $b) => strcmp($b['date'] ?? '', $a['date'] ?? ''));
+
+        return array_slice($merged, 0, 100);
     }
 
     public function schedules(Request $request): JsonResponse
@@ -722,7 +769,7 @@ class TeacherPortalController extends Controller
             $academicYearId = $activeYear?->id;
         }
 
-        $cacheKey = 'teacher_schedules_' . $request->user()->id . '_' . md5(json_encode($request->all()));
+        $cacheKey = 'teacher_schedules_v2_' . $request->user()->id . '_' . md5(json_encode($request->all()));
 
         $uniqueSchedules = Cache::remember($cacheKey, 300, function () use ($request, $academicYearId, $semesterId, $day, $classId) {
             $schedules = $this->accessScope->accessibleSchedules($request->user())
@@ -749,6 +796,7 @@ class TeacherPortalController extends Controller
                     }
                 })
                 ->when($classId && $classId !== 'all', fn ($q) => $q->where(fn ($sq) => $sq->where('class_id', $classId)->orWhere('kelas_id', $classId)))
+                ->when(! $classId || $classId === 'all', fn ($q) => $q->limit(300))
                 ->orderBy('time_start')
                 ->get();
 
@@ -779,6 +827,49 @@ class TeacherPortalController extends Controller
         return response()->json([
             'success' => true,
             'data' => $classes,
+        ]);
+    }
+
+    public function subjects(Request $request): JsonResponse
+    {
+        $schedules = $this->accessScope->accessibleSchedules($request->user())
+            ->with(['subject:id,name,code'])
+            ->limit(300)
+            ->get(['id', 'subject_id', 'class_id', 'kelas_id']);
+
+        $subjectMap = [];
+        foreach ($schedules as $schedule) {
+            if (! $schedule->subject) {
+                continue;
+            }
+            $sid = (string) $schedule->subject->id;
+            if (! isset($subjectMap[$sid])) {
+                $subjectMap[$sid] = [
+                    'id' => $schedule->subject->id,
+                    'subject_id' => $schedule->subject->id,
+                    'name' => $schedule->subject->name,
+                    'code' => $schedule->subject->code,
+                    'class_ids' => [],
+                ];
+            }
+            $cid = $schedule->kelas_id ?: $schedule->class_id;
+            if ($cid && ! in_array((string) $cid, $subjectMap[$sid]['class_ids'], true)) {
+                $subjectMap[$sid]['class_ids'][] = (string) $cid;
+            }
+        }
+
+        $subjects = array_values($subjectMap);
+        if (empty($subjects)) {
+            $subjects = \App\Models\Subject::query()
+                ->orderBy('name')
+                ->limit(100)
+                ->get(['id', 'name', 'code'])
+                ->toArray();
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => $subjects,
         ]);
     }
 
@@ -964,16 +1055,24 @@ class TeacherPortalController extends Controller
             // Realtime Broadcast to student channel
             try {
                 $subjName = $schedule->subject?->name ?? 'Pelajaran';
+                $statusLabel = match ($statusHadir) {
+                    'hadir' => 'Hadir',
+                    'terlambat' => 'Terlambat',
+                    'izin' => 'Izin',
+                    'sakit' => 'Sakit',
+                    'alpa' => 'Alpa',
+                    default => ucfirst($statusHadir),
+                };
                 app(RealtimeBroadcastService::class)->broadcastStudentActivity(
                     $st['student_id'],
                     [
                         'id' => 'lesson-presensi-' . (string) Str::uuid(),
                         'type' => 'mapel',
-                        'title' => 'Absensi kelas ' . $subjName,
-                        'subtitle' => 'Guru: ' . ($request->user()?->name ?? 'Guru Pengajar'),
+                        'title' => 'Absensi ' . $subjName . ': ' . $statusLabel,
+                        'subtitle' => 'Status: ' . $statusLabel . ' • Guru: ' . ($request->user()?->name ?? 'Guru Pengajar'),
                         'date_label' => 'Hari ini',
                         'time_label' => now()->format('H:i'),
-                        'badge_label' => ucfirst($statusHadir),
+                        'badge_label' => $statusLabel,
                         'badge_type' => $statusHadir === 'hadir' ? 'green' : ($statusHadir === 'terlambat' ? 'amber' : 'red'),
                         'icon' => 'account-check',
                         'icon_bg' => '#ECFDF5',
@@ -1025,6 +1124,7 @@ class TeacherPortalController extends Controller
             'meeting_notes' => 'required|string|min:3',
             'topic' => 'nullable|string|max:255',
             'learning_material' => 'nullable|string',
+            'islamic_points' => 'nullable|string|max:2000',
         ]);
 
         $schedules = $this->accessScope->accessibleSchedules($request->user());
@@ -1037,6 +1137,14 @@ class TeacherPortalController extends Controller
         $existingMeta = is_array($session->metadata) ? $session->metadata : [];
         unset($existingMeta['requires_journal']);
         $existingMeta['journal_completed_at'] = now()->toIso8601String();
+        if ($request->has('islamic_points')) {
+            $islamicPoints = trim((string) ($request->input('islamic_points') ?? ''));
+            if ($islamicPoints !== '') {
+                $existingMeta['islamic_points'] = $islamicPoints;
+            } else {
+                unset($existingMeta['islamic_points']);
+            }
+        }
 
         $session->update([
             'meeting_notes' => $request->meeting_notes,
@@ -1046,10 +1154,68 @@ class TeacherPortalController extends Controller
             'updated_by' => $request->user()?->id,
         ]);
 
+        $session->load(['schedule.subject', 'schedule.kelas']);
+
+        // Kirim notifikasi ke orang tua & siswa di rombel terkait agar catatan akhir pertemuan terbaca
+        try {
+            $schedule = $session->schedule;
+            $targetClassId = $schedule?->kelas_id ?? $schedule?->class_id;
+            if ($targetClassId) {
+                $subjectName = $schedule?->subject?->name ?? 'Pembelajaran';
+                $kelasName = $schedule?->kelas?->nama_kelas ?? $schedule?->kelas?->name ?? '';
+                $meetingNum = $session->meeting_number ?? 1;
+                $teacherName = $request->user()?->name ?? 'Guru';
+
+                $students = Student::query()
+                    ->with(['parents:id,user_id', 'parent:id,user_id'])
+                    ->where(function ($q) use ($targetClassId) {
+                        $q->where('kelas_id', $targetClassId)
+                            ->orWhere('class_id', $targetClassId);
+                    })
+                    ->get(['id', 'user_id', 'parent_id']);
+
+                $recipientUserIds = collect();
+                foreach ($students as $student) {
+                    if (! empty($student->user_id)) {
+                        $recipientUserIds->push((string) $student->user_id);
+                    }
+                    if (! empty($student->parent?->user_id)) {
+                        $recipientUserIds->push((string) $student->parent->user_id);
+                    }
+                    foreach ($student->parents as $p) {
+                        if (! empty($p->user_id)) {
+                            $recipientUserIds->push((string) $p->user_id);
+                        }
+                    }
+                }
+
+                $notifTitle = "Catatan KBM {$subjectName} (Pertemuan ke-{$meetingNum})";
+                $notifBody = "{$teacherName}" . ($kelasName ? " • {$kelasName}" : '') . ': ' . Str::limit(trim((string) $request->meeting_notes), 120);
+
+                foreach ($recipientUserIds->unique()->filter() as $recipientId) {
+                    Notification::deliver(
+                        userId: $recipientId,
+                        title: $notifTitle,
+                        body: $notifBody,
+                        channel: 'academic',
+                        metadata: [
+                            'session_id' => $session->id,
+                            'schedule_id' => $session->schedule_id,
+                            'attendance_date' => $session->attendance_date,
+                            'meeting_number' => $meetingNum,
+                            'subject_name' => $subjectName,
+                        ],
+                    );
+                }
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Failed sending session journal notification: ' . $e->getMessage());
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Rangkuman pelajaran berhasil disimpan.',
-            'data' => $session->load(['schedule.subject', 'schedule.kelas']),
+            'data' => $session,
         ]);
     }
 
@@ -1672,8 +1838,9 @@ class TeacherPortalController extends Controller
     public function gradeSubmission(Request $request, string $id): JsonResponse
     {
         $request->validate([
-            'nilai' => 'required|numeric|min:0|max:100',
+            'nilai' => 'nullable|numeric|min:0|max:100',
             'catatan_guru' => 'nullable|string',
+            'essay_scores' => 'nullable|array',
         ]);
 
         $submission = LmsPengumpulanTugas::query()->find($id);
@@ -1684,18 +1851,66 @@ class TeacherPortalController extends Controller
         $isAuthorized = $this->isSuperAdmin($request)
             || ($assignment && (in_array($assignment->guru_id, $ownerIds) || in_array($assignment->teacher_id, $ownerIds)));
         abort_unless($isAuthorized, 403, 'Anda tidak memiliki wewenang untuk menilai tugas ini.');
+
+        $meta = is_array($submission->metadata) ? $submission->metadata : [];
+        $essayScores = $request->input('essay_scores');
+        $finalNilai = $request->filled('nilai') ? (float) $request->input('nilai') : null;
+
+        if (is_array($essayScores) && ! empty($meta['detail_jawaban']) && is_array($meta['detail_jawaban'])) {
+            $totalEarned = 0.0;
+            $totalMax = 0.0;
+            foreach ($meta['detail_jawaban'] as &$item) {
+                $idxKey = (string) ($item['index'] ?? '');
+                $maxPts = (float) ($item['max_points'] ?? 0);
+                $totalMax += $maxPts;
+                if (($item['grading_mode'] ?? '') === 'manual' && array_key_exists($idxKey, $essayScores)) {
+                    $given = max(0.0, min($maxPts > 0 ? $maxPts : 100.0, (float) $essayScores[$idxKey]));
+                    $item['earned_points'] = $given;
+                    $item['is_correct'] = $maxPts > 0 ? ($given >= $maxPts) : ($given > 0);
+                }
+                $totalEarned += (float) ($item['earned_points'] ?? 0);
+            }
+            unset($item);
+            $meta['needs_manual_grading'] = false;
+            $meta['manual_graded_at'] = now()->toIso8601String();
+            if ($finalNilai === null && $totalMax > 0) {
+                $finalNilai = min(100, max(0, round(($totalEarned / $totalMax) * 100, 1)));
+            }
+        }
+
+        abort_if($finalNilai === null, 422, 'Nilai akhir atau skor butir esai wajib diisi.');
+
         $submission->update([
-            'nilai_guru' => $request->nilai,
+            'nilai_guru' => $finalNilai,
             'catatan_guru' => $request->catatan_guru,
+            'metadata' => ! empty($meta) ? $meta : $submission->metadata,
             'status' => 'dinilai',
             'waktu_dinilai' => now(),
             'dinilai_oleh' => Employee::query()->where('user_id', $request->user()->id)->value('id'),
         ]);
 
+        if ($submission->siswa_id) {
+            $subjectName = $assignment?->subject?->name ?? $assignment?->subject?->nama_mapel ?? 'Mata Pelajaran';
+            $taskTitle = $assignment?->judul ?? $assignment?->judul_tugas ?? 'Tugas';
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $submission->siswa_id,
+                title: "Nilai Tugas Keluar: {$taskTitle}",
+                body: "Mapel {$subjectName} — Nilai: {$finalNilai}/100." . ($request->catatan_guru ? " Catatan: {$request->catatan_guru}" : ''),
+                channel: 'assignment_graded',
+                metadata: [
+                    'type' => 'assignment_graded',
+                    'assignment_id' => $assignment ? (string) $assignment->id : null,
+                    'submission_id' => (string) $submission->id,
+                    'score' => $finalNilai,
+                    'subject_name' => $subjectName,
+                ]
+            );
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Nilai pengumpulan tugas berhasil disimpan.',
-            'data' => $submission,
+            'data' => $submission->fresh(),
         ]);
     }
 
@@ -1773,6 +1988,13 @@ class TeacherPortalController extends Controller
             'grades.*.nilai_akhir' => 'nullable|numeric|min:0|max:100',
             'grades.*.catatan' => 'nullable|string|max:1000',
             'grades.*.notes' => 'nullable|string|max:1000',
+            'grades.*.metadata' => 'nullable|array',
+            'grades.*.metadata.task_details' => 'nullable|array',
+            'grades.*.metadata.task_details.*.label' => 'required_with:grades.*.metadata.task_details|string|max:120',
+            'grades.*.metadata.task_details.*.score' => 'required_with:grades.*.metadata.task_details|numeric|min:0|max:100',
+            'grades.*.metadata.quiz_details' => 'nullable|array',
+            'grades.*.metadata.quiz_details.*.label' => 'required_with:grades.*.metadata.quiz_details|string|max:120',
+            'grades.*.metadata.quiz_details.*.score' => 'required_with:grades.*.metadata.quiz_details|numeric|min:0|max:100',
         ]);
 
         [$schedule] = $this->assignedTeachingContext($request, $request->class_id, $request->subject_id);
@@ -1786,36 +2008,51 @@ class TeacherPortalController extends Controller
             ->count();
         abort_unless($allowedStudentCount === $studentIds->count(), 403, 'Daftar siswa berada di luar kelas assignment guru.');
 
-        foreach ($request->grades as $g) {
-            $tugas = $g['nilai_tugas'] ?? null;
-            $kuis = $g['nilai_kuis'] ?? $g['score_quiz'] ?? null;
-            $uts = $g['nilai_uts'] ?? null;
-            $uas = $g['nilai_uas'] ?? null;
-            $catatan = $g['catatan'] ?? $g['notes'] ?? null;
-            $calcAkhir = null;
-            if ($tugas !== null || $kuis !== null || $uts !== null || $uas !== null) {
-                $calcAkhir = round((($tugas ?? 0) * 0.2) + (($kuis ?? 0) * 0.2) + (($uts ?? 0) * 0.3) + (($uas ?? 0) * 0.3), 1);
-            }
+        \Illuminate\Support\Facades\DB::transaction(function () use ($request, $schedule) {
+            foreach ($request->grades as $g) {
+                $tugas = $g['nilai_tugas'] ?? null;
+                $kuis = $g['nilai_kuis'] ?? $g['score_quiz'] ?? null;
+                $uts = $g['nilai_uts'] ?? null;
+                $uas = $g['nilai_uas'] ?? null;
+                $catatan = $g['catatan'] ?? $g['notes'] ?? null;
+                $calcAkhir = null;
+                if ($tugas !== null || $kuis !== null || $uts !== null || $uas !== null) {
+                    $calcAkhir = round((($tugas ?? 0) * 0.2) + (($kuis ?? 0) * 0.2) + (($uts ?? 0) * 0.3) + (($uas ?? 0) * 0.3), 1);
+                }
 
-            StudentGrade::updateOrCreate(
-                [
+                // Cocokkan tepat pada kolom unique constraint uniq_student_grade_period
+                // serta sertakan baris soft-deleted agar tidak bentrok saat insert ulang.
+                $grade = StudentGrade::withTrashed()->firstOrNew([
                     'student_id' => $g['student_id'],
                     'subject_id' => $request->subject_id,
-                    'kelas_id' => $schedule->kelas_id,
-                    'class_id' => $schedule->class_id,
                     'academic_year_id' => $schedule->academic_year_id,
                     'semester_id' => $schedule->semester_id,
-                ],
-                [
+                ]);
+
+                if ($grade->exists && $grade->trashed()) {
+                    $grade->deleted_at = null;
+                }
+
+                $existingMetadata = is_array($grade->metadata) ? $grade->metadata : [];
+                $incomingMetadata = isset($g['metadata']) && is_array($g['metadata']) ? $g['metadata'] : null;
+
+                $grade->fill([
+                    'kelas_id' => $schedule->kelas_id,
+                    'class_id' => $schedule->class_id,
                     'score_assignment' => $tugas,
                     'score_quiz' => $kuis,
                     'score_midterm' => $uts,
                     'score_final' => $uas,
                     'final_score' => $g['nilai_akhir'] ?? $calcAkhir,
                     'notes' => $catatan,
-                ]
-            );
-        }
+                    'metadata' => $incomingMetadata !== null
+                        ? array_merge($existingMetadata, $incomingMetadata)
+                        : $grade->metadata,
+                ]);
+
+                $grade->save();
+            }
+        });
 
         return response()->json([
             'success' => true,
@@ -1878,7 +2115,11 @@ class TeacherPortalController extends Controller
                 $query->where(function ($q) {
                     $q->where('metadata->type', 'Ziyadah')
                       ->orWhere(function ($sq) {
-                          $sq->whereNull('metadata->type')->whereNotNull('hafalan_surah_number');
+                          $sq->whereNull('metadata->type')
+                             ->where(function ($hq) {
+                                 $hq->whereNotNull('hafalan_surah_number')
+                                    ->orWhereNotNull('hafalan_surah_name');
+                             });
                       });
                 });
             } else {
@@ -1932,12 +2173,14 @@ class TeacherPortalController extends Controller
             'notes_teacher' => 'nullable|string',
         ]);
 
+        $user = $request->user();
+        $isSupervisor = $user ? $this->accessScope->isSupervisor($user) : false;
         $teacher = $this->getTeacherContext($request);
-        $employee = Employee::query()->where('user_id', $request->user()->id)->first();
-        $student = $this->accessScope->accessibleStudents($request->user())
+        $employee = Employee::query()->where('user_id', $user->id)->first();
+        $student = $this->accessScope->accessibleStudents($user)
             ->findOrFail($validated['student_id']);
         $targetClassId = $student->kelas_id ?? $student->class_id ?? ($validated['class_id'] ?? null);
-        abort_unless(($teacher || $employee) && $this->isAssignedToStudent($request, $student), 403, 'Siswa berada di luar assignment pembimbing.');
+        abort_unless($isSupervisor || (($teacher || $employee) && $this->isAssignedToStudent($request, $student)), 403, 'Siswa berada di luar assignment pembimbing.');
         $surah = QuranSurah::query()->where('nomor', $validated['surah_number'])->firstOrFail();
 
         if ($validated['ayat_end'] > $surah->jumlah_ayat) {
@@ -2567,9 +2810,21 @@ class TeacherPortalController extends Controller
             ?? $teacher?->employee?->unit_id
             ?? $teacher?->employee?->education_unit_id;
 
+        $search = trim((string) $request->query('search', ''));
+        $classId = $request->query('class_id');
+
         $studentsQuery = Student::query()
             ->with(['parent.user', 'parentsPivot.user', 'parents.user', 'kelas.unitPendidikan', 'educationUnit'])
-            ->where('is_active', true);
+            ->where('is_active', true)
+            ->where(function ($q) {
+                $q->whereHas('parent', fn ($pq) => $pq->whereNotNull('user_id')->orWhereNotNull('email')->orWhereNotNull('phone'))
+                    ->orWhereHas('parentsPivot', fn ($pq) => $pq->whereNotNull('user_id')->orWhereNotNull('email')->orWhereNotNull('phone'))
+                    ->orWhereHas('parents', fn ($pq) => $pq->whereNotNull('user_id')->orWhereNotNull('email')->orWhereNotNull('phone'));
+            });
+
+        if ($classId && $classId !== 'all') {
+            $studentsQuery->where(fn ($q) => $q->where('kelas_id', $classId)->orWhere('class_id', $classId));
+        }
 
         if ($isElevated && $accessibleUnitIds->isNotEmpty()) {
             $studentsQuery->where(function ($q) use ($accessibleUnitIds) {
@@ -2592,64 +2847,111 @@ class TeacherPortalController extends Controller
             $studentsQuery->whereRaw('1 = 0');
         }
 
+        if ($search !== '') {
+            $like = '%'.$search.'%';
+            $studentsQuery->where(function ($q) use ($like) {
+                $q->where('full_name', 'ilike', $like)
+                    ->orWhere('nis', 'ilike', $like)
+                    ->orWhereHas('parent', fn ($pq) => $pq->where('full_name', 'ilike', $like)->orWhere('email', 'ilike', $like))
+                    ->orWhereHas('parentsPivot', fn ($pq) => $pq->where('full_name', 'ilike', $like)->orWhere('email', 'ilike', $like))
+                    ->orWhereHas('parents', fn ($pq) => $pq->where('full_name', 'ilike', $like)->orWhere('email', 'ilike', $like));
+            });
+        }
+
         $assignedStudents = $studentsQuery->limit($isElevated ? 250 : 80)->get();
 
         foreach ($assignedStudents as $student) {
-            $parent = $student->parent ?? $student->parentsPivot?->first() ?? $student->parents?->first();
-            $parentUser = $parent?->user;
+            $linkedParents = collect([$student->parent])
+                ->merge($student->parentsPivot ?? [])
+                ->merge($student->parents ?? [])
+                ->filter()
+                ->unique('id');
 
-            if (! $parentUser && $parent?->email) {
-                $parentUser = User::query()->where('email', $parent->email)->first();
-            }
+            foreach ($linkedParents as $parent) {
+                $parentUser = $parent?->user;
 
-            if (! $parentUser && $parent?->user_id) {
-                $parentUser = User::query()->find($parent->user_id);
-            }
+                if (! $parentUser && $parent?->email) {
+                    $parentUser = User::query()->where('email', $parent->email)->first();
+                }
 
-            if (! $parentUser && $parent?->phone) {
-                $parentUser = User::query()->where('phone', $parent->phone)->first();
-            }
+                if (! $parentUser && $parent?->user_id) {
+                    $parentUser = User::query()->find($parent->user_id);
+                }
 
-            if (! $parentUser) {
-                continue;
-            }
+                if (! $parentUser && $parent?->phone) {
+                    $parentUser = User::query()->where('phone', $parent->phone)->first();
+                }
 
-            $key = $student->id.'_'.$parentUser->id;
+                if (! $parentUser) {
+                    continue;
+                }
 
-            if (! isset($grouped[$key])) {
-                $isHomeroom = in_array($student->kelas_id, $homeroomKelasIds, true);
-                $assignedUnitName = $student->educationUnit?->name
-                    ?? $student->kelas?->unitPendidikan?->name
-                    ?? $student->kelas?->unit_pendidikan?->name
-                    ?? $student->unit_name
-                    ?? '-';
-                $assignedUnitId = $student->unit_id
-                    ?? $student->kelas?->unit_pendidikan_id
-                    ?? $student->kelas?->unit_id;
+                $key = $student->id.'_'.$parentUser->id;
 
-                $roleLabel = $isElevated ? 'Kepala Sekolah' : ($isHomeroom ? 'Wali Kelas' : 'Guru Mapel');
-                $teacherType = $isElevated ? 'kepala_sekolah' : ($isHomeroom ? 'wali_kelas' : 'guru_mapel');
+                if (! isset($grouped[$key])) {
+                    $isHomeroom = in_array($student->kelas_id, $homeroomKelasIds, true);
+                    $assignedUnitName = $student->educationUnit?->name
+                        ?? $student->kelas?->unitPendidikan?->name
+                        ?? $student->kelas?->unit_pendidikan?->name
+                        ?? $student->unit_name
+                        ?? '-';
+                    $assignedUnitId = $student->unit_id
+                        ?? $student->kelas?->unit_pendidikan_id
+                        ?? $student->kelas?->unit_id;
 
-                $grouped[$key] = [
-                    'id' => $key,
-                    'student_id' => $student->id,
-                    'student_name' => $student->full_name,
-                    'parent_user_id' => $parentUser->id,
-                    'parent_name' => $parent?->full_name ?? $parentUser->name ?? 'Orang Tua/Wali',
-                    'class_name' => $student->kelas?->nama_kelas ?? '-',
-                    'unit_name' => $assignedUnitName,
-                    'unit_id' => $assignedUnitId,
-                    'teacher_type' => $teacherType,
-                    'role_label' => $roleLabel,
-                    'last_message' => null,
-                    'last_message_at' => null,
-                    'unread_count' => 0,
-                ];
+                    $roleLabel = $isElevated ? 'Kepala Sekolah' : ($isHomeroom ? 'Wali Kelas' : 'Guru Mapel');
+                    $teacherType = $isElevated ? 'kepala_sekolah' : ($isHomeroom ? 'wali_kelas' : 'guru_mapel');
+
+                    $grouped[$key] = [
+                        'id' => $key,
+                        'student_id' => $student->id,
+                        'student_name' => $student->full_name,
+                        'parent_user_id' => $parentUser->id,
+                        'parent_name' => $parent?->full_name ?? $parentUser->name ?? 'Orang Tua/Wali',
+                        'class_name' => $student->kelas?->nama_kelas ?? '-',
+                        'unit_name' => $assignedUnitName,
+                        'unit_id' => $assignedUnitId,
+                        'teacher_type' => $teacherType,
+                        'role_label' => $roleLabel,
+                        'last_message' => null,
+                        'last_message_at' => null,
+                        'unread_count' => 0,
+                    ];
+                }
             }
         }
 
         $list = array_values($grouped);
+        $parentUserIds = collect($list)->pluck('parent_user_id')->filter()->unique()->values()->all();
+        $presenceMap = [];
+        if (! empty($parentUserIds)) {
+            $presences = \App\Models\UserPresence::query()->whereIn('user_id', $parentUserIds)->get();
+            $threshold = now()->subMinutes(5);
+            foreach ($presences as $p) {
+                $isActive = $p->status !== 'offline' && $p->last_seen_at && $p->last_seen_at->gt($threshold);
+                $presenceMap[(string) $p->user_id] = [
+                    'status' => $isActive ? ($p->status ?: 'online') : 'offline',
+                    'is_online' => $isActive,
+                    'last_seen_at' => $p->last_seen_at?->toIso8601String(),
+                ];
+            }
+        }
+
+        foreach ($list as &$item) {
+            $pId = (string) ($item['parent_user_id'] ?? '');
+            $presence = $presenceMap[$pId] ?? ['status' => 'offline', 'is_online' => false, 'last_seen_at' => null];
+            $item['status'] = $presence['status'];
+            $item['is_online'] = $presence['is_online'];
+            $item['last_seen_at'] = $presence['last_seen_at'];
+        }
+        unset($item);
+
         usort($list, function ($a, $b) {
+            $onlineA = ! empty($a['is_online']) ? 1 : 0;
+            $onlineB = ! empty($b['is_online']) ? 1 : 0;
+            if ($onlineA !== $onlineB) {
+                return $onlineB <=> $onlineA;
+            }
             if ($a['last_message_at'] && $b['last_message_at']) {
                 return strcmp($b['last_message_at'], $a['last_message_at']);
             }
@@ -2688,32 +2990,15 @@ class TeacherPortalController extends Controller
             ->whereNull('read_at')
             ->update(['read_at' => now()]);
 
-        $isElevated = $user->hasAnyRole([
-            'Super Admin', 'super_admin', 'Admin', 'admin',
-            'Kepala Sekolah', 'kepala_sekolah', 'Divisi Pendidikan', 'Pengurus Yayasan',
-            'Guru', 'guru', 'Wali Kelas', 'wali_kelas', 'Guru Pengajar', 'Guru Tahfizh', 'Musyrif',
-            'Tata Usaha', 'tata_usaha', 'TU', 'tu', 'staf_tu', 'Staff TU', 'Operator', 'operator'
-        ]);
-
-        $messagesQuery = PortalMessage::query()
+        $messages = PortalMessage::query()
             ->with(['sender:id,name', 'recipient:id,name', 'attachments'])
-            ->where('student_id', $studentId);
-
-        if ($isElevated) {
-            $messagesQuery->where(function ($q) use ($parentUserId, $user) {
-                $q->where('sender_user_id', $parentUserId)
-                    ->orWhere('recipient_user_id', $parentUserId)
-                    ->orWhere('sender_user_id', $user->id)
-                    ->orWhere('recipient_user_id', $user->id);
-            });
-        } else {
-            $messagesQuery->where(function ($q) use ($user, $parentUserId) {
+            ->where('student_id', $studentId)
+            ->where(function ($q) use ($user, $parentUserId) {
                 $q->where(fn ($q2) => $q2->where('sender_user_id', $user->id)->where('recipient_user_id', $parentUserId))
                     ->orWhere(fn ($q2) => $q2->where('sender_user_id', $parentUserId)->where('recipient_user_id', $user->id));
-            });
-        }
-
-        $messages = $messagesQuery->orderBy('created_at', 'asc')->get();
+            })
+            ->orderBy('created_at', 'asc')
+            ->get();
 
         return response()->json([
             'success' => true,
@@ -2725,7 +3010,7 @@ class TeacherPortalController extends Controller
     {
         $request->validate([
             'message' => 'required_without:attachment|nullable|string|max:5000',
-            'attachment' => 'nullable|file|max:10240',
+            'attachment' => 'nullable|file|max:20480',
         ]);
 
         $user = $request->user();
@@ -2748,16 +3033,7 @@ class TeacherPortalController extends Controller
         ]);
 
         if ($request->hasFile('attachment')) {
-            $file = $request->file('attachment');
-            $path = $file->store('chat/attachments', 'public');
-            \App\Models\PortalMessageAttachment::create([
-                'message_id' => $message->id,
-                'disk' => 'public',
-                'path' => $path,
-                'original_name' => $file->getClientOriginalName(),
-                'mime_type' => $file->getClientMimeType() ?: $file->getMimeType() ?: 'application/octet-stream',
-                'file_size' => $file->getSize(),
-            ]);
+            app(\App\Services\ChatAttachmentService::class)->storeAttachment($request->file('attachment'), $message);
         }
 
         try {
@@ -2805,13 +3081,46 @@ class TeacherPortalController extends Controller
      */
     public function disciplineCategories(Request $request): JsonResponse
     {
+        $type = $request->query('type');
+        $targetUnitType = $request->query('target_unit_type');
+        $classId = $request->query('class_id');
+
+        // Resolve otomatis program unit (fullday vs boarding) dari kelas / guru bila tidak dikirim eksplisit
+        if (! $targetUnitType) {
+            $teacher = $this->getTeacherContext($request);
+            $programType = null;
+
+            if ($classId && $classId !== 'all') {
+                $kelas = \App\Models\Kelas::with('unitPendidikan')->find($classId);
+                $programType = strtolower((string) ($kelas?->program_type ?? $kelas?->unitPendidikan?->program_type ?? $kelas?->unitPendidikan?->type ?? ''));
+            }
+
+            if (! $programType) {
+                $unit = $teacher?->unit;
+                $programType = strtolower((string) ($unit?->program_type ?? $unit?->type ?? ''));
+            }
+
+            if ($programType !== '') {
+                $isBoarding = str_contains($programType, 'boarding') || str_contains($programType, 'pesantren') || str_contains($programType, 'asrama');
+                $targetUnitType = $isBoarding ? 'boarding' : 'fullday';
+            }
+        }
+
         $categories = DisciplineCategory::where('is_active', true)
-            ->when($request->filled('type'), fn ($q) => $q->where('type', $request->query('type')))
+            ->when($type && $type !== 'all', fn ($q) => $q->where('type', $type))
+            ->when($targetUnitType && $targetUnitType !== 'all', function ($q) use ($targetUnitType) {
+                $q->whereIn('target_unit_type', [$targetUnitType, 'all']);
+                if ($targetUnitType === 'fullday') {
+                    $q->whereNotIn('cluster', ['asrama', 'boarding']);
+                }
+            })
+            ->orderBy('type')
             ->orderBy('code')
             ->get();
 
         return response()->json([
             'success' => true,
+            'target_unit_type' => $targetUnitType ?? 'all',
             'data' => $categories,
         ]);
     }
@@ -2866,9 +3175,14 @@ class TeacherPortalController extends Controller
             ->findOrFail($validated['student_id']);
 
         $category = DisciplineCategory::findOrFail($validated['category_id']);
-        $points = $validated['points'] !== null 
-            ? (int) $validated['points'] 
-            : (isset($validated['custom_points']) ? -(int) abs($validated['custom_points']) : (int) $category->point_weight);
+        $isPositiveCat = in_array(strtolower((string) $category->type), ['positive', 'reward', 'achievement', 'prestasi'], true);
+        if (isset($validated['points']) && $validated['points'] !== null) {
+            $points = (int) $validated['points'];
+        } elseif (isset($validated['custom_points'])) {
+            $points = $isPositiveCat ? (int) abs($validated['custom_points']) : -(int) abs($validated['custom_points']);
+        } else {
+            $points = $isPositiveCat ? (int) abs($category->point_weight) : -(int) abs($category->point_weight);
+        }
 
         $transaction = StudentPointTransaction::create([
             'student_id' => $student->id,

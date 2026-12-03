@@ -21,6 +21,7 @@ class LmsMateri extends Model
         'mata_pelajaran_id',
         'guru_id',
         'judul',
+        'topik',
         'tipe',
         'isi',
         'file',

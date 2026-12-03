@@ -14,6 +14,7 @@ use App\Models\Semester;
 use App\Models\Student;
 use App\Models\User;
 use App\Repositories\Contracts\StudentRepositoryInterface;
+use App\Services\ChildPortalGateService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -31,7 +32,8 @@ class StudentController extends Controller
 
         $requestedUnitId = $request->validated('unit_id')
             ?? $request->query('unit_id')
-            ?? $request->query('unit_pendidikan_id');
+            ?? $request->query('unit_pendidikan_id')
+            ?? $request->query('education_unit_id');
 
         if (! $canAccessAllUnits) {
             abort_unless($unitId, 403, 'Akun tidak memiliki cakupan unit pendidikan.');
@@ -58,6 +60,44 @@ class StudentController extends Controller
             kelasId: $requestedKelasId,
             status: $requestedStatus
         );
+
+        $gateService = app(ChildPortalGateService::class);
+        $gateSettings = ChildPortalGateService::getStudentGateSettings();
+        $gateEnabled = (bool) ($gateSettings['enabled'] ?? config('portal_gate.enabled', true));
+        $lockOnNisNotFound = (bool) ($gateSettings['lock_on_nis_not_found'] ?? config('portal_gate.lock_on_nis_not_found', true));
+        $allowPending = (bool) config('portal_gate.allow_on_service_unavailable', true);
+
+        $data->getCollection()->transform(function (Student $studentItem) use ($gateService, $gateEnabled, $lockOnNisNotFound, $allowPending) {
+            if ($studentItem->hasActivePortalGateOverride()) {
+                $studentItem->setAttribute('portal_gate_effective_unlocked', true);
+                $studentItem->setAttribute('portal_gate_payment_status', 'MANUAL_UNLOCK');
+                $studentItem->setAttribute('portal_gate_reason', $studentItem->portal_gate_unlock_reason ?: 'Akses portal dibuka manual oleh admin');
+                return $studentItem;
+            }
+
+            if (is_array($studentItem->portal_gate_snapshot) && ! empty($studentItem->portal_gate_snapshot)) {
+                $evaluated = $gateService->evaluatePortalAccessFromState($studentItem, $studentItem->portal_gate_snapshot);
+                $studentItem->setAttribute('portal_gate_effective_unlocked', (bool) ($evaluated['allowed'] ?? true));
+                $studentItem->setAttribute('portal_gate_payment_status', $evaluated['payment_status'] ?? null);
+                $studentItem->setAttribute('portal_gate_reason', $evaluated['reason'] ?? null);
+                return $studentItem;
+            }
+
+            $hasNis = ! empty($studentItem->nis) || ! empty(data_get($studentItem->metadata, 'pembiayaan.nip_pembayaran'));
+            if (! $hasNis) {
+                $locked = $gateEnabled && $lockOnNisNotFound;
+                $studentItem->setAttribute('portal_gate_effective_unlocked', ! $locked);
+                $studentItem->setAttribute('portal_gate_payment_status', ChildPortalGateService::GATE_NIS_NOT_FOUND);
+                $studentItem->setAttribute('portal_gate_reason', 'NIS siswa belum terdaftar di SIPDEI.');
+                return $studentItem;
+            }
+
+            $locked = $gateEnabled && ! $allowPending;
+            $studentItem->setAttribute('portal_gate_effective_unlocked', ! $locked);
+            $studentItem->setAttribute('portal_gate_payment_status', ChildPortalGateService::GATE_PENDING_VERIFICATION);
+            $studentItem->setAttribute('portal_gate_reason', 'Menunggu verifikasi sinkronisasi SIPDEI.');
+            return $studentItem;
+        });
 
         return response()->json($data);
     }
@@ -1001,9 +1041,21 @@ class StudentController extends Controller
             'unlocked' => ['required', 'boolean'],
             'reason' => ['nullable', 'string', 'max:500'],
             'unlocked_until' => ['nullable', 'date'],
+            'unlocked_menus' => ['nullable', 'array'],
+            'unlocked_menus.*' => ['string'],
         ]);
 
         $unlocked = (bool) $validated['unlocked'];
+        $metadata = is_array($student->metadata) ? $student->metadata : [];
+        if ($unlocked && array_key_exists('unlocked_menus', $validated) && is_array($validated['unlocked_menus'])) {
+            $metadata['portal_gate_unlocked_menus'] = array_values(array_unique(array_intersect(
+                array_map('strval', $validated['unlocked_menus']),
+                \App\Services\ChildPortalGateService::STUDENT_MENU_KEYS
+            )));
+        } else {
+            unset($metadata['portal_gate_unlocked_menus']);
+        }
+
         $student->update([
             'portal_gate_unlocked' => $unlocked,
             'portal_gate_unlocked_until' => $unlocked && ! empty($validated['unlocked_until'])
@@ -1013,6 +1065,7 @@ class StudentController extends Controller
                 ? (trim((string) ($validated['reason'] ?? '')) ?: 'Dibuka manual oleh Admin / Operator / Tata Usaha')
                 : null,
             'portal_gate_unlocked_by' => $unlocked ? $user->id : null,
+            'metadata' => $metadata,
         ]);
 
         try {

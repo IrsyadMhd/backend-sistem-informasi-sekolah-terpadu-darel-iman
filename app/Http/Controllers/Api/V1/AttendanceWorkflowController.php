@@ -193,11 +193,36 @@ class AttendanceWorkflowController extends Controller
             ->whereDate('end_date', '>=', $date)
             ->get()->keyBy('student_id');
 
-        return response()->json(['success' => true, 'data' => $students->map(function (Student $student) use ($recommendations) {
+        $dateStr = $date->toDateString();
+        $savedAttendances = \App\Models\LmsPresensi::query()
+            ->whereIn('siswa_id', $students->pluck('id'))
+            ->where(function ($q) use ($session, $scheduleModel, $dateStr) {
+                if ($session) {
+                    $q->where('session_id', $session->id)
+                        ->orWhere(function ($sq) use ($scheduleModel, $dateStr) {
+                            $sq->where('jadwal_pelajaran_id', $scheduleModel->id)
+                                ->whereDate('tanggal', $dateStr);
+                        });
+                } else {
+                    $q->where('jadwal_pelajaran_id', $scheduleModel->id)
+                        ->whereDate('tanggal', $dateStr);
+                }
+            })
+            ->get()
+            ->keyBy('siswa_id');
+
+        return response()->json(['success' => true, 'data' => $students->map(function (Student $student) use ($recommendations, $savedAttendances) {
             $permission = $recommendations->get($student->id);
+            $saved = $savedAttendances->get($student->id);
+            $rawSavedStatus = $saved?->status_hadir;
+            $effectiveStatus = in_array($rawSavedStatus, ['belum_diverifikasi', 'belum_diisi', '', null], true)
+                ? null
+                : $rawSavedStatus;
 
             return [
                 ...$student->only(['id', 'nis', 'nisn', 'full_name', 'class_id', 'kelas_id']),
+                'status' => $effectiveStatus,
+                'status_hadir' => $effectiveStatus,
                 'recommended_status' => $permission?->type,
                 'recommendation_verified' => $permission?->status === 'approved',
                 'permission_id' => $permission?->id,
@@ -306,7 +331,7 @@ class AttendanceWorkflowController extends Controller
         $rosterIds = $this->access->studentsForSchedule($schedule)->pluck('id')->map(fn ($id) => (string) $id);
         abort_if($rosterIds->isEmpty(), 422, 'Rombel jadwal belum memiliki siswa aktif.');
 
-        $session = DB::transaction(function () use ($data, $request, $rosterIds, $activeLogin) {
+        $session = DB::transaction(function () use ($data, $request, $rosterIds, $activeLogin, $schedule) {
              $session = LessonAttendanceSession::query()
                  ->where('schedule_id', $data['schedule_id'])
                  ->whereDate('attendance_date', $data['attendance_date'])
@@ -321,6 +346,22 @@ class AttendanceWorkflowController extends Controller
              abort_if($session->exists && in_array($session->status, ['final', 'locked']), 422, 'Presensi final atau terkunci tidak dapat diedit.');
              abort_if($activeLogin && $session->teaching_session_status !== 'active', 422, 'Sesi mengajar Step 04 harus aktif untuk konteks jadwal berjalan.');
              abort_if(! $activeLogin && $session->teaching_session_status !== null && $session->teaching_session_status !== 'active', 422, 'Sesi mengajar Step 04 belum aktif atau sudah ditutup.');
+
+            $startedAt = $session->session_started_at;
+            $lateMinutes = (int) ($session->late_minutes ?? 0);
+            if (! $startedAt && $request->date('attendance_date')->toDateString() === now()->toDateString()) {
+                $startedAt = now();
+                $startStr = strlen((string) $schedule->time_start) === 5 ? $schedule->time_start.':00' : (string) ($schedule->time_start ?: '07:30:00');
+                $schedStart = \Carbon\Carbon::parse($startedAt->toDateString().' '.$startStr);
+                if ($startedAt->greaterThan($schedStart)) {
+                    $lateMinutes = (int) $schedStart->diffInMinutes($startedAt);
+                }
+            }
+            $tolerance = max(1, (int) config('attendance.kbm_no_show_tolerance_minutes', 15));
+            $kbmStatus = $session->kbm_status === 'substituted' || ! empty($session->substitute_employee_id)
+                ? 'substituted'
+                : ($lateMinutes >= $tolerance ? 'late_check_in' : 'ongoing');
+
             $session->fill([
                 'meeting_number' => $data['meeting_number'] ?? 1,
                 'learning_module_id' => $data['learning_module_id'] ?? null,
@@ -330,6 +371,10 @@ class AttendanceWorkflowController extends Controller
                 'learning_activity' => $data['learning_activity'] ?? null,
                 'topic' => $data['topic'] ?? null,
                 'meeting_notes' => $data['meeting_notes'] ?? null,
+                'session_started_at' => $startedAt,
+                'teaching_session_status' => $session->teaching_session_status ?: 'active',
+                'kbm_status' => $kbmStatus,
+                'late_minutes' => $lateMinutes,
                 'status' => 'draft', 'created_by' => $session->created_by ?: $request->user()->id,
                 'updated_by' => $request->user()->id,
             ])->save();
@@ -644,6 +689,26 @@ class AttendanceWorkflowController extends Controller
         ]);
         $permission->update($data + ['reviewed_by' => $request->user()->id, 'reviewed_at' => now()]);
         $this->audit->record($request, 'review_permission', $permission, null, $permission->toArray(), $data['review_notes'] ?? null);
+
+        if ($permission->student_id) {
+            $statusLabel = match ($data['status']) {
+                'approved' => 'Disetujui',
+                'rejected' => 'Ditolak',
+                default => 'Perlu Revisi',
+            };
+            $typeLabel = ucfirst((string) ($permission->type ?? 'Izin'));
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $permission->student_id,
+                title: "Pengajuan {$typeLabel} {$statusLabel}",
+                body: "Status pengajuan {$typeLabel} anak: {$statusLabel}." . (! empty($data['review_notes']) ? " Catatan: {$data['review_notes']}" : ''),
+                channel: 'attendance_permission',
+                metadata: [
+                    'type' => 'attendance_permission_reviewed',
+                    'permission_id' => (string) $permission->id,
+                    'status' => $data['status'],
+                ]
+            );
+        }
 
         return response()->json(['success' => true, 'message' => 'Status perizinan berhasil diperbarui.', 'data' => $permission]);
     }
@@ -1045,5 +1110,110 @@ class AttendanceWorkflowController extends Controller
             'xls' => Excel::download(new AttendanceReportExport($query), "laporan_absensi_{$timestamp}.xls", \Maatwebsite\Excel\Excel::XLS),
             default => Excel::download(new AttendanceReportExport($query), "laporan_absensi_{$timestamp}.xlsx", \Maatwebsite\Excel\Excel::XLSX),
         };
+    }
+
+    public function kbmLiveStatus(Request $request): JsonResponse
+    {
+        $this->permit($request, [
+            'lesson_attendance.view', 'attendance.view', 'teacher_monitoring.view',
+            'dashboard.kepala-sekolah.view', 'dashboard.tata-usaha.view', 'dashboard.divisi-pendidikan.view',
+            'foundation.dashboard.view', 'divisi.monitoring',
+        ], [
+            'Kepala Sekolah', 'kepala_sekolah', 'kepsek', 'Tata Usaha', 'TU', 'tata_usaha',
+            'Waka Kurikulum', 'waka_kurikulum', 'Divisi Pendidikan', 'divisi_pendidikan',
+            'Yayasan', 'Ketua Yayasan', 'Pengurus Yayasan', 'Admin',
+        ]);
+
+        $user = $request->user();
+        $unitId = $request->input('unit_id');
+        if (! empty($unitId)) {
+            $unitIds = [(string) $unitId];
+        } elseif ($this->accessScopeService->hasGlobalScope($user)) {
+            $unitIds = [];
+        } else {
+            $unitIds = $this->accessScopeService->accessibleEducationUnits($user)
+                ->pluck('id')
+                ->filter()
+                ->map(fn ($id) => (string) $id)
+                ->values()
+                ->all();
+        }
+
+        $refDate = $request->filled('date') ? \Carbon\Carbon::parse($request->input('date')) : now();
+        $result = app(\App\Services\KbmLiveStatusService::class)->getLiveSummaryAndSessions(
+            $unitIds,
+            $refDate,
+            [
+                'status' => $request->input('status', 'all'),
+                'day_of_week' => $request->input('day_of_week'),
+            ]
+        );
+
+        return response()->json([
+            'success' => true,
+            'data' => $result,
+        ]);
+    }
+
+    public function assignSubstitute(Request $request, ClassSchedule $schedule): JsonResponse
+    {
+        $this->permit($request, [
+            'lesson_attendance.create', 'teacher_monitoring.view',
+            'dashboard.kepala-sekolah.view', 'dashboard.tata-usaha.view', 'dashboard.divisi-pendidikan.view',
+        ], [
+            'Kepala Sekolah', 'kepala_sekolah', 'kepsek', 'Tata Usaha', 'TU', 'tata_usaha',
+            'Waka Kurikulum', 'waka_kurikulum', 'Divisi Pendidikan', 'divisi_pendidikan', 'Admin',
+        ]);
+
+        $data = $request->validate([
+            'action' => ['required', Rule::in(['substitute', 'excused'])],
+            'substitute_employee_id' => ['required_if:action,substitute', 'nullable', 'uuid', 'exists:employees,id'],
+            'attendance_date' => ['nullable', 'date'],
+            'substitute_reason' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $dateStr = ! empty($data['attendance_date'])
+            ? \Carbon\Carbon::parse($data['attendance_date'])->toDateString()
+            : now()->toDateString();
+
+        $session = DB::transaction(function () use ($schedule, $data, $dateStr, $request) {
+            $session = LessonAttendanceSession::query()
+                ->where('schedule_id', $schedule->id)
+                ->whereDate('attendance_date', $dateStr)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $session) {
+                $session = new LessonAttendanceSession([
+                    'schedule_id' => $schedule->id,
+                    'attendance_date' => $dateStr,
+                    'meeting_number' => 1,
+                    'status' => 'draft',
+                    'created_by' => $request->user()->id,
+                ]);
+            }
+
+            $isExcused = $data['action'] === 'excused';
+            $session->fill([
+                'kbm_status' => $isExcused ? 'excused' : 'substituted',
+                'teaching_session_status' => $isExcused ? 'cancelled' : 'active',
+                'substitute_employee_id' => $isExcused ? null : ($data['substitute_employee_id'] ?? null),
+                'substitute_reason' => $data['substitute_reason'] ?? ($isExcused ? 'Guru izin / berhalangan' : 'Digantikan guru piket/pengganti'),
+                'assigned_by' => $request->user()->id,
+                'assigned_at' => now(),
+                'session_started_at' => $isExcused ? $session->session_started_at : ($session->session_started_at ?: now()),
+                'updated_by' => $request->user()->id,
+            ])->save();
+
+            return $session->load('substituteEmployee.user');
+        });
+
+        return response()->json([
+            'success' => true,
+            'message' => $data['action'] === 'excused'
+                ? 'Jadwal ditandai sebagai guru izin / berhalangan.'
+                : 'Guru pengganti berhasil ditugaskan untuk sesi KBM ini.',
+            'data' => $session,
+        ]);
     }
 }

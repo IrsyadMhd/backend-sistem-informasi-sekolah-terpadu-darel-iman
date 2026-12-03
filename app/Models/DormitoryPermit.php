@@ -47,6 +47,8 @@ class DormitoryPermit extends Model
         'late_minutes',
         'notes',
         'approved_by_musyrif_id',
+        'pic_employee_id',
+        'pic_name',
         'checked_out_by',
         'checked_in_by',
     ];
@@ -77,6 +79,11 @@ class DormitoryPermit extends Model
     public function musyrif(): BelongsTo
     {
         return $this->belongsTo(Employee::class, 'approved_by_musyrif_id');
+    }
+
+    public function picEmployee(): BelongsTo
+    {
+        return $this->belongsTo(Employee::class, 'pic_employee_id');
     }
 
     public function extensionApprover(): BelongsTo

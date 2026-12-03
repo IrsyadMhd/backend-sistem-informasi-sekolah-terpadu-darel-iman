@@ -474,7 +474,7 @@ class EmployeeChatController extends Controller
         $request->validate([
             'message' => 'required_without:attachment|nullable|string|max:5000',
             'reply_to_message_id' => 'nullable|uuid',
-            'attachment' => 'nullable|file|max:10240',
+            'attachment' => 'nullable|file|max:20480',
         ]);
 
         $user = $request->user();
@@ -504,16 +504,7 @@ class EmployeeChatController extends Controller
         ]);
 
         if ($request->hasFile('attachment')) {
-            $file = $request->file('attachment');
-            $path = $file->store('chat/attachments', 'public');
-            \App\Models\PortalMessageAttachment::create([
-                'message_id' => $message->id,
-                'disk' => 'public',
-                'path' => $path,
-                'original_name' => $file->getClientOriginalName(),
-                'mime_type' => $file->getClientMimeType() ?: $file->getMimeType() ?: 'application/octet-stream',
-                'file_size' => $file->getSize(),
-            ]);
+            app(\App\Services\ChatAttachmentService::class)->storeAttachment($request->file('attachment'), $message);
         }
 
         try {

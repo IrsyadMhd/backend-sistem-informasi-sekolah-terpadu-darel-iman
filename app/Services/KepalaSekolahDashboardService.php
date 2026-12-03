@@ -499,50 +499,46 @@ class KepalaSekolahDashboardService
 
             if ($schedList->isNotEmpty()) {
                 $sIds = $schedList->pluck('id');
+                $empIds = $schedList->pluck('employee_id')->filter()->unique()->values();
+                $dateStr = $refCarbon->toDateString();
+                $isTodayRef = $dateStr === now()->toDateString();
+
                 $attMap = Schema::hasTable('teaching_attendances')
                     ? \App\Models\TeachingAttendance::whereIn('schedule_id', $sIds)
-                        ->whereDate('attendance_date', $refCarbon->toDateString())
+                        ->whereDate('attendance_date', $dateStr)
                         ->get()
                         ->keyBy('schedule_id')
                     : collect();
 
                 $sessMap = Schema::hasTable('lesson_attendance_sessions')
-                    ? \App\Models\LessonAttendanceSession::whereIn('schedule_id', $sIds)
-                        ->whereDate('attendance_date', $refCarbon->toDateString())
+                    ? \App\Models\LessonAttendanceSession::with('substituteEmployee.user')
+                        ->whereIn('schedule_id', $sIds)
+                        ->whereDate('attendance_date', $dateStr)
                         ->get()
                         ->keyBy('schedule_id')
                     : collect();
 
-                $todaySessions = $schedList->map(function ($sch) use ($attMap, $sessMap, $timeNow) {
+                $gateMap = ($empIds->isNotEmpty() && Schema::hasTable('attendances'))
+                    ? \App\Models\Attendance::whereIn('employee_id', $empIds)
+                        ->whereDate('attendance_date', $dateStr)
+                        ->whereIn('status', ['hadir', 'Hadir', 'terlambat', 'Terlambat', 'tepat_waktu'])
+                        ->pluck('employee_id')
+                        ->flip()
+                    : collect();
+
+                $kbmLiveService = app(\App\Services\KbmLiveStatusService::class);
+
+                $todaySessions = $schedList->map(function ($sch) use ($attMap, $sessMap, $gateMap, $refCarbon, $timeNow, $isTodayRef, $kbmLiveService) {
                     $att = $attMap->get($sch->id);
                     $sess = $sessMap->get($sch->id);
+                    $gateCheckedIn = $sch->employee_id ? $gateMap->has($sch->employee_id) : false;
+
+                    $eval = $kbmLiveService->evaluateScheduleStatus($sch, $att, $sess, $gateCheckedIn, $refCarbon, $timeNow, $isTodayRef);
+
                     $subjectName = $sch->subject?->name ?? $sch->subject?->nama_mapel ?? 'Mata Pelajaran';
                     $teacherName = $sch->employee?->nama_lengkap ?? $sch->employee?->user?->name ?? 'Guru Pengampu';
                     $className = $sch->kelas?->nama_kelas ?? $sch->kelas?->kode_kelas ?? 'Kelas';
                     $room = $sch->ruangan ?? $sch->room ?? 'Ruang KBM';
-
-                    $timeStart = $sch->time_start ? substr($sch->time_start, 0, 5) : '07:30';
-                    $timeEnd = $sch->time_end ? substr($sch->time_end, 0, 5) : '09:00';
-
-                    $isOngoing = false;
-                    $status = 'scheduled';
-
-                    if ($sess && $sess->teaching_session_status === 'completed') {
-                        $status = 'completed';
-                    } elseif ($timeNow > $sch->time_end) {
-                        // Waktu jam pelajaran telah selesai
-                        $status = ($sess || $att) ? 'completed' : 'missed';
-                    } elseif ($sess && $sess->teaching_session_status === 'active') {
-                        $status = 'ongoing';
-                        $isOngoing = true;
-                    } elseif ($att && in_array(strtolower($att->status ?? ''), ['hadir', 'tepat_waktu', 'terlambat'])) {
-                        $status = 'ongoing';
-                        $isOngoing = true;
-                    } elseif ($timeNow >= $sch->time_start && $timeNow <= $sch->time_end) {
-                        $status = 'ongoing';
-                        $isOngoing = true;
-                    }
-
                     $hasJournal = ! empty(trim((string) ($sess?->meeting_notes ?? $att?->meeting_notes ?? '')));
 
                     $dayNum = (int) ($sch->day_of_week ?? 1);
@@ -557,30 +553,31 @@ class KepalaSekolahDashboardService
                         default => 'Hari',
                     };
 
-                    return [
+                    return array_merge($eval, [
                         'id' => (string) $sch->id,
                         'schedule_id' => (string) $sch->id,
+                        'session_id' => $sess?->id ? (string) $sess->id : null,
                         'day_of_week' => $dayNum,
                         'hari' => $dayName,
                         'day_name' => $dayName,
-                        'start_time' => $timeStart,
-                        'end_time' => $timeEnd,
-                        'jam_mulai' => $timeStart,
-                        'jam_selesai' => $timeEnd,
+                        'start_time' => $eval['time_start'],
+                        'end_time' => $eval['time_end'],
+                        'jam_mulai' => $eval['time_start'],
+                        'jam_selesai' => $eval['time_end'],
                         'subject_name' => $subjectName,
                         'mata_pelajaran' => $subjectName,
                         'teacher_name' => $teacherName,
                         'guru' => $teacherName,
+                        'teacher_employee_id' => $sch->employee_id ? (string) $sch->employee_id : null,
+                        'teacher_user_id' => $sch->employee?->user_id ? (string) $sch->employee->user_id : null,
                         'class_name' => $className,
                         'kelas' => $className,
                         'room' => $room,
                         'ruangan' => $room,
-                        'status' => $status,
-                        'is_ongoing' => $isOngoing,
                         'has_journal' => $hasJournal,
-                        'requires_journal' => ($status === 'completed') && ! $hasJournal,
+                        'requires_journal' => ($eval['status'] === 'completed') && ! $hasJournal,
                         'attendance_status' => $att?->status ?? 'belum_presensi',
-                        'session_status' => $sess?->teaching_session_status ?? ($status === 'completed' ? 'completed' : 'belum_mulai'),
+                        'session_status' => $sess?->teaching_session_status ?? ($eval['status'] === 'completed' ? 'completed' : 'belum_mulai'),
                         'meeting_number' => $sess?->meeting_number,
                         'topic' => $sess?->topic ?? $att?->topic,
                         'meeting_notes' => $sess?->meeting_notes,
@@ -592,7 +589,7 @@ class KepalaSekolahDashboardService
                             'absent_count' => $sess?->absent_count ?? 0,
                             'total_students' => $sess?->total_students ?? 0,
                         ],
-                    ];
+                    ]);
                 })->values()->toArray();
             }
         }
@@ -729,6 +726,8 @@ class KepalaSekolahDashboardService
 
                     return [
                         'id' => 'emp-' . $emp->id,
+                        'employee_id' => (string) $emp->id,
+                        'user_id' => $uid ? (string) $uid : null,
                         'name' => $uName,
                         'nama' => $uName,
                         'role' => $posName,
@@ -1507,6 +1506,10 @@ class KepalaSekolahDashboardService
                 'total_scheduled' => count($todaySessions),
                 'ongoing_count' => collect($todaySessions)->where('is_ongoing', true)->count(),
                 'completed_count' => collect($todaySessions)->where('status', 'completed')->count(),
+                'late_no_show_count' => collect($todaySessions)->where('status', 'late_no_show')->count(),
+                'waiting_checkin_count' => collect($todaySessions)->where('status', 'waiting_checkin')->count(),
+                'missed_count' => collect($todaySessions)->where('status', 'missed')->count(),
+                'substituted_count' => collect($todaySessions)->where('kbm_status', 'substituted')->count(),
             ],
             'alerts' => [],
         ];

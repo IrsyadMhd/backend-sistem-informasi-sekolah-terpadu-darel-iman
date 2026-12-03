@@ -31,7 +31,7 @@ class EducationUnit extends Model
         'metadata',
     ];
 
-    protected $appends = ['logo_url'];
+    protected $appends = ['logo_url', 'cbt_enabled'];
 
     protected function casts(): array
     {
@@ -42,6 +42,27 @@ class EducationUnit extends Model
             'longitude' => 'float',
             'radius_meter' => 'integer',
         ];
+    }
+
+    public function getCbtEnabledAttribute(): bool
+    {
+        return $this->isCbtEnabled();
+    }
+
+    public function isCbtEnabled(): bool
+    {
+        $meta = is_array($this->metadata) ? $this->metadata : [];
+        if (array_key_exists('cbt_enabled', $meta) && $meta['cbt_enabled'] !== null) {
+            return filter_var($meta['cbt_enabled'], FILTER_VALIDATE_BOOLEAN);
+        }
+
+        $level = Str::upper(trim((string) ($this->level ?? '')));
+        $code = Str::upper(trim((string) ($this->code ?? '')));
+        $name = Str::upper(trim((string) ($this->name ?? '')));
+
+        return $level === 'SMA'
+            || str_contains($code, 'SMA')
+            || str_contains($name, 'SMA');
     }
 
     public function getLogoUrlAttribute(): ?string

@@ -18,9 +18,11 @@ class LessonAttendanceSession extends Model
         'attendance_method', 'session_token_hash', 'session_started_at',
         'session_expires_at', 'session_closed_at', 'device_id', 'scan_location', 'metadata',
         'teaching_attendance_id', 'teaching_session_status',
+        'substitute_employee_id', 'kbm_status', 'late_minutes',
+        'substitute_reason', 'assigned_by', 'assigned_at',
     ];
 
-    protected $casts = ['attendance_date' => 'date:Y-m-d', 'finalized_at' => 'datetime', 'locked_at' => 'datetime', 'session_started_at' => 'datetime', 'session_expires_at' => 'datetime', 'session_closed_at' => 'datetime', 'metadata' => 'array'];
+    protected $casts = ['attendance_date' => 'date:Y-m-d', 'finalized_at' => 'datetime', 'locked_at' => 'datetime', 'session_started_at' => 'datetime', 'session_expires_at' => 'datetime', 'session_closed_at' => 'datetime', 'assigned_at' => 'datetime', 'late_minutes' => 'integer', 'metadata' => 'array'];
 
     public function schedule()
     {
@@ -60,5 +62,10 @@ class LessonAttendanceSession extends Model
     public function teacher()
     {
         return $this->hasOneThrough(Teacher::class, ClassSchedule::class, 'id', 'id', 'schedule_id', 'teacher_id');
+    }
+
+    public function substituteEmployee()
+    {
+        return $this->belongsTo(Employee::class, 'substitute_employee_id');
     }
 }

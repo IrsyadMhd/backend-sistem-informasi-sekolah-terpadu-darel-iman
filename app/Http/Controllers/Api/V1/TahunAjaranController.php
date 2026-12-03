@@ -51,7 +51,13 @@ class TahunAjaranController extends Controller
 
     public function dropdown(): JsonResponse
     {
-        $data = $this->service->dapatkanDropdown();
+        $data = $this->service->dapatkanDropdown()->map(fn ($item) => [
+            'id' => $item->id,
+            'name' => $item->name,
+            'is_active' => (bool) $item->is_active,
+            'start_date' => $item->start_date?->format('Y-m-d'),
+            'end_date' => $item->end_date?->format('Y-m-d'),
+        ])->values();
 
         return response()->json([
             'status' => 'success',

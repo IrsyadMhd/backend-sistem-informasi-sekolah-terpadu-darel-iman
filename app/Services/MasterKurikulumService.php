@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\MasterKurikulum;
+use App\Models\Subject;
 use App\Repositories\Contracts\MasterKurikulumRepositoryInterface;
 use App\Services\CodeGeneratorService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -38,6 +39,11 @@ class MasterKurikulumService
 
     public function simpan(array $data, ?string $userId = null): MasterKurikulum
     {
+        $hasSubjectIds = array_key_exists('subject_ids', $data);
+        $subjectIds = is_array($data['subject_ids'] ?? null) ? $data['subject_ids'] : [];
+        $newSubjects = is_array($data['new_subjects'] ?? null) ? $data['new_subjects'] : [];
+        unset($data['subject_ids'], $data['new_subjects']);
+
         if ($userId) {
             $data['created_by'] = $userId;
             $data['updated_by'] = $userId;
@@ -48,16 +54,139 @@ class MasterKurikulumService
             $data['kode_kurikulum'] = 'KUR-'.$jenjang.'-'.strtoupper(Str::random(5));
         }
 
-        return $this->repository->create($data);
+        return DB::transaction(function () use ($data, $hasSubjectIds, $subjectIds, $newSubjects, $userId) {
+            $kurikulum = $this->repository->create($data);
+
+            $createdIds = $this->createInlineSubjects($kurikulum, $newSubjects, $userId);
+            $mergedIds = array_values(array_unique(array_merge($subjectIds, $createdIds)));
+
+            if ($hasSubjectIds || ! empty($createdIds)) {
+                $this->syncSubjects($kurikulum, $mergedIds);
+            }
+
+            return $kurikulum->load([
+                'unitPendidikan',
+                'tahunAjaran',
+                'semester',
+                'creator',
+                'updater',
+                'subjects' => fn ($q) => $q->select(['id', 'kurikulum_id', 'unit_pendidikan_id', 'kode_mapel', 'nama_mapel', 'code', 'name', 'kelompok_mapel', 'kategori'])->orderBy('nama_mapel'),
+            ])->loadCount('subjects');
+        });
     }
 
     public function ubah(string $id, array $data, ?string $userId = null): ?MasterKurikulum
     {
+        $hasSubjectIds = array_key_exists('subject_ids', $data);
+        $subjectIds = is_array($data['subject_ids'] ?? null) ? $data['subject_ids'] : [];
+        $newSubjects = is_array($data['new_subjects'] ?? null) ? $data['new_subjects'] : [];
+        unset($data['subject_ids'], $data['new_subjects']);
+
         if ($userId) {
             $data['updated_by'] = $userId;
         }
 
-        return $this->repository->update($id, $data);
+        return DB::transaction(function () use ($id, $data, $hasSubjectIds, $subjectIds, $newSubjects, $userId) {
+            $kurikulum = $this->repository->update($id, $data);
+            if (! $kurikulum) {
+                return null;
+            }
+
+            $createdIds = $this->createInlineSubjects($kurikulum, $newSubjects, $userId);
+            $mergedIds = array_values(array_unique(array_merge($subjectIds, $createdIds)));
+
+            if ($hasSubjectIds || ! empty($createdIds)) {
+                $this->syncSubjects($kurikulum, $mergedIds);
+            }
+
+            return $kurikulum->fresh([
+                'unitPendidikan',
+                'tahunAjaran',
+                'semester',
+                'creator',
+                'updater',
+                'subjects' => fn ($q) => $q->select(['id', 'kurikulum_id', 'unit_pendidikan_id', 'kode_mapel', 'nama_mapel', 'code', 'name', 'kelompok_mapel', 'kategori'])->orderBy('nama_mapel'),
+            ])->loadCount('subjects');
+        });
+    }
+
+    protected function createInlineSubjects(MasterKurikulum $kurikulum, array $newSubjects, ?string $userId = null): array
+    {
+        if (empty($newSubjects)) {
+            return [];
+        }
+
+        $createdIds = [];
+        foreach ($newSubjects as $item) {
+            $kode = trim((string) ($item['kode_mapel'] ?? ''));
+            $nama = trim((string) ($item['nama_mapel'] ?? ''));
+            if ($kode === '' || $nama === '') {
+                continue;
+            }
+
+            $existing = Subject::where('kurikulum_id', $kurikulum->id)
+                ->where(function ($q) use ($kode) {
+                    $q->where('kode_mapel', $kode)->orWhere('code', $kode);
+                })
+                ->first();
+
+            if ($existing) {
+                $existing->update([
+                    'nama_mapel' => $nama,
+                    'name' => $nama,
+                    'kelompok_mapel' => $item['kelompok_mapel'] ?? $existing->kelompok_mapel ?? 'Pelajaran Wajib',
+                    'kategori' => $item['kategori'] ?? $existing->kategori ?? 'Wajib',
+                    'status' => true,
+                    'updated_by' => $userId ?? $existing->updated_by,
+                ]);
+                $createdIds[] = $existing->id;
+                continue;
+            }
+
+            $subject = Subject::create([
+                'unit_pendidikan_id' => $kurikulum->unit_pendidikan_id,
+                'kurikulum_id' => $kurikulum->id,
+                'kode_mapel' => $kode,
+                'code' => $kode,
+                'nama_mapel' => $nama,
+                'name' => $nama,
+                'kelompok_mapel' => $item['kelompok_mapel'] ?? 'Pelajaran Wajib',
+                'kategori' => $item['kategori'] ?? 'Wajib',
+                'jenjang' => $kurikulum->jenjang,
+                'tingkat_kelas' => $item['tingkat_kelas'] ?? 'All',
+                'jam_pelajaran' => isset($item['jam_pelajaran']) ? (int) $item['jam_pelajaran'] : 2,
+                'kkm' => isset($item['kkm']) ? (float) $item['kkm'] : 75,
+                'bobot_pengetahuan' => 40,
+                'bobot_keterampilan' => 40,
+                'bobot_sikap' => 20,
+                'warna' => '#0E5C44',
+                'ikon' => 'BookOpen',
+                'urutan_tampil' => 0,
+                'status' => true,
+                'created_by' => $userId,
+                'updated_by' => $userId,
+            ]);
+            $createdIds[] = $subject->id;
+        }
+
+        return $createdIds;
+    }
+
+    protected function syncSubjects(MasterKurikulum $kurikulum, array $subjectIds): void
+    {
+        $cleanIds = array_values(array_unique(array_filter($subjectIds)));
+
+        $detachQuery = Subject::where('kurikulum_id', $kurikulum->id);
+        if (! empty($cleanIds)) {
+            $detachQuery->whereNotIn('id', $cleanIds);
+        }
+        $detachQuery->update(['kurikulum_id' => null]);
+
+        if (! empty($cleanIds)) {
+            Subject::where('unit_pendidikan_id', $kurikulum->unit_pendidikan_id)
+                ->whereIn('id', $cleanIds)
+                ->update(['kurikulum_id' => $kurikulum->id]);
+        }
     }
 
     public function hapus(string $id, ?string $userId = null): array

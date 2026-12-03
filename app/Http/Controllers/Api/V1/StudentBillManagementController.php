@@ -296,6 +296,20 @@ class StudentBillManagementController extends Controller
                 ],
             ]);
 
+            $nominal = number_format((float) $bill->amount, 0, ',', '.');
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $bill->student_id,
+                title: "Tagihan Baru: {$bill->title}",
+                body: "Tagihan sebesar Rp {$nominal} telah diterbitkan (Jatuh tempo: {$bill->due_date}).",
+                channel: 'billing',
+                metadata: [
+                    'type' => 'student_bill_created',
+                    'bill_id' => (string) $bill->id,
+                    'amount' => (float) $bill->amount,
+                ],
+                includeStudent: false
+            );
+
             return response()->json([
                 'success' => true,
                 'message' => 'Tagihan siswa berhasil diterbitkan.',
@@ -343,6 +357,19 @@ class StudentBillManagementController extends Controller
                 $createdCount++;
             }
             DB::commit();
+
+            $nominal = number_format((float) $validated['amount'], 0, ',', '.');
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForClass(
+                kelasId: (string) $validated['class_id'],
+                title: "Tagihan Baru: {$validated['title']}",
+                body: "Tagihan sebesar Rp {$nominal} telah diterbitkan (Jatuh tempo: {$validated['due_date']}).",
+                channel: 'billing',
+                metadata: [
+                    'type' => 'student_bill_batch_created',
+                    'amount' => (float) $validated['amount'],
+                ],
+                includeStudent: false
+            );
 
             return response()->json([
                 'success' => true,
@@ -463,6 +490,21 @@ class StudentBillManagementController extends Controller
         if ($totalPaid >= (float) $bill->amount) {
             $bill->update(['status' => 'paid']);
         }
+
+        $paidFormatted = number_format((float) $validated['paid_amount'], 0, ',', '.');
+        app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+            studentId: (string) $bill->student_id,
+            title: $bill->status === 'paid' ? "Tagihan Lunas: {$bill->title}" : "Pembayaran Diterima: {$bill->title}",
+            body: "Pembayaran sebesar Rp {$paidFormatted} (Kuitansi: {$invoiceNumber}) telah dicatat. Status: " . ($bill->status === 'paid' ? 'Lunas' : 'Cicilan / Sebagian') . '.',
+            channel: 'billing',
+            metadata: [
+                'type' => 'student_bill_paid',
+                'bill_id' => (string) $bill->id,
+                'invoice_number' => $invoiceNumber,
+                'bill_status' => $bill->status,
+            ],
+            includeStudent: false
+        );
 
         return response()->json([
             'success' => true,

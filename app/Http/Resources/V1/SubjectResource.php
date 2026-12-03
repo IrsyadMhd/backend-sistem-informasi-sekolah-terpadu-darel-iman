@@ -46,10 +46,17 @@ class SubjectResource extends JsonResource
             'guru_pengampu' => $this->whenLoaded('guruPengampu', function () {
                 return [
                     'id' => $this->guruPengampu->id,
-                    'name' => $this->guruPengampu->name,
-                    'nip' => $this->guruPengampu->nip ?? '-',
+                    'name' => $this->guruPengampu->nama_lengkap ?? $this->guruPengampu->name,
+                    'nama_lengkap' => $this->guruPengampu->nama_lengkap ?? $this->guruPengampu->name,
+                    'nip' => $this->guruPengampu->niy ?? $this->guruPengampu->nip ?? '-',
                 ];
             }),
+            'teacher_ids' => $this->whenLoaded('teachers', fn () => $this->teachers->pluck('id')->values()->all(), $this->guru_pengampu_id ? [$this->guru_pengampu_id] : []),
+            'teachers' => $this->whenLoaded('teachers', fn () => $this->teachers->map(fn ($t) => [
+                'id' => $t->id,
+                'nama_lengkap' => $t->nama_lengkap ?? $t->name,
+                'niy' => $t->niy ?? $t->nip ?? null,
+            ])->values()->all(), []),
             'kkm' => (float) ($this->kkm ?? 75.00),
             'bobot_pengetahuan' => (int) ($this->bobot_pengetahuan ?? 40),
             'bobot_keterampilan' => (int) ($this->bobot_keterampilan ?? 40),

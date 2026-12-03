@@ -24,6 +24,7 @@ class SiteSettingController extends Controller
         if (!$user || !$user->can('sistem.pengaturan')) {
             unset($setting['mapbox_token']);
             unset($setting['sipdei_api_key']);
+            unset($setting['sipdei_webhook_secret']);
         }
 
         // 1. Ambil FAQ portal dari school_settings jika tersedia
@@ -52,6 +53,9 @@ class SiteSettingController extends Controller
                 $setting['custom_labels'] = $parsedLabels;
             }
         }
+
+        // 4. Ambil konfigurasi penguncian portal siswa dari school_settings
+        $setting['student_portal_gate'] = \App\Services\ChildPortalGateService::getStudentGateSettings();
 
         return response()->json(['data' => $setting]);
     }
@@ -103,18 +107,21 @@ class SiteSettingController extends Controller
             'mapbox_token' => ['nullable', 'string', 'max:255'],
             'sipdei_base_url' => ['nullable', 'string', 'max:255'],
             'sipdei_api_key' => ['nullable', 'string'],
+            'sipdei_webhook_secret' => ['nullable', 'string'],
             'sipdei_cache_ttl' => ['nullable', 'integer', 'min:10', 'max:86400'],
             'custom_faqs' => ['nullable'],
             'custom_manuals' => ['nullable'],
             'custom_labels' => ['nullable'],
+            'student_portal_gate' => ['nullable'],
         ]);
 
         $customFaqsRaw = $data['custom_faqs'] ?? null;
         $customManualsRaw = $data['custom_manuals'] ?? null;
         $customLabelsRaw = $data['custom_labels'] ?? null;
+        $studentPortalGateRaw = $data['student_portal_gate'] ?? null;
         $responseData = [];
 
-        DB::transaction(function () use ($request, $data, $customFaqsRaw, $customManualsRaw, $customLabelsRaw, &$responseData) {
+        DB::transaction(function () use ($request, $data, $customFaqsRaw, $customManualsRaw, $customLabelsRaw, $studentPortalGateRaw, &$responseData) {
             $setting = SiteSetting::current();
             $oldData = $setting->only(array_keys($data));
 
@@ -131,7 +138,7 @@ class SiteSettingController extends Controller
                 }
             }
 
-            unset($data['logo'], $data['favicon'], $data['remove_logo'], $data['remove_favicon'], $data['custom_faqs'], $data['custom_manuals'], $data['custom_labels']);
+            unset($data['logo'], $data['favicon'], $data['remove_logo'], $data['remove_favicon'], $data['custom_faqs'], $data['custom_manuals'], $data['custom_labels'], $data['student_portal_gate']);
 
             $setting->fill($data)->save();
 
@@ -171,6 +178,16 @@ class SiteSettingController extends Controller
                 }
             }
 
+            // 3b. Simpan student_portal_gate jika disertakan
+            if ($request->has('student_portal_gate')) {
+                $gateCfg = is_string($studentPortalGateRaw) ? json_decode($studentPortalGateRaw, true) : $studentPortalGateRaw;
+                if (is_array($gateCfg)) {
+                    $normalizedGate = \App\Services\ChildPortalGateService::normalizeStudentGateSettings($gateCfg);
+                    $this->saveSchoolSetting('student_portal_gate', $normalizedGate, 'Konfigurasi Penguncian Menu Portal Siswa Berdasarkan SIPDEI & SPP');
+                    \Illuminate\Support\Facades\Cache::forget('student_portal_gate_settings');
+                }
+            }
+
             // 4. Catat audit trail perubahan konfigurasi (token rahasia disanitasi)
             $this->recordSettingAudit($request, $oldData, $data, [
                 'has_faqs_update' => $faqsSaved !== null,
@@ -181,6 +198,7 @@ class SiteSettingController extends Controller
             ]);
 
             $result = $setting->fresh()->toArray();
+            $result['student_portal_gate'] = \App\Services\ChildPortalGateService::getStudentGateSettings();
             if ($faqsSaved !== null) {
                 $result['custom_faqs'] = $faqsSaved;
             } else {

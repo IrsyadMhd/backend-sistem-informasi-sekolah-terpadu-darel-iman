@@ -107,7 +107,12 @@ class RealtimeBroadcastService
                 $body = $activityData['subtitle'] ?? "{$studentName} memiliki pembaruan aktivitas kegiatan di sekolah.";
                 $channel = $activityData['type'] ?? 'student_activity';
 
-                foreach ($parentUserIds as $pUid) {
+                $recipientIds = $parentUserIds->values();
+                if (! empty($student->user_id)) {
+                    $recipientIds->push((string) $student->user_id);
+                }
+
+                foreach ($recipientIds->unique()->filter() as $pUid) {
                     \App\Models\Notification::deliver(
                         userId: (string) $pUid,
                         title: $title,

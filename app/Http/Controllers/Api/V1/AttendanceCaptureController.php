@@ -93,23 +93,123 @@ class AttendanceCaptureController extends Controller
         $resolvedMethod = ['qr' => 'qr_code', 'rfid' => 'rfid'][$method] ?? null;
         abort_unless($resolvedMethod, 404);
         abort_unless(
-            $request->user()?->hasAnyRole(['Guru', 'Super Admin', 'Wali Kelas', 'Kepala Sekolah', 'kepala_sekolah'])
+            $request->user()?->hasAnyRole(['Guru', 'Super Admin', 'Wali Kelas', 'Kepala Sekolah', 'kepala_sekolah', 'Tata Usaha', 'TU', 'Operator'])
                 || $request->user()?->hasAnyPermission(['lesson_attendance.qr_scan', 'lesson_attendance.create', 'kehadiran.siswa.absensi_digital']),
             403,
         );
         $data = $request->validate([
-            'schedule_id' => ['required', 'uuid', 'exists:class_schedules,id'],
+            'schedule_id' => ['nullable', 'uuid', 'exists:class_schedules,id'],
             'identifier' => ['required', 'string', 'max:2048'],
         ]);
+
+        if (empty($data['schedule_id'])) {
+            $student = $this->capture->resolveStudent($resolvedMethod, trim($data['identifier']));
+            abort_unless($student, 404, 'Kartu siswa tidak dikenali.');
+
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'student' => $student->only(['id', 'nis', 'nisn', 'full_name', 'nama_lengkap', 'class_id', 'kelas_id', 'unit_id']),
+                ],
+            ]);
+        }
+
         $schedule = $this->access->assertTeacherOwnsSchedule($request->user(), $data['schedule_id']);
+        abort_unless($schedule->is_active !== false, 422, 'Jadwal mata pelajaran ini tidak aktif.');
+
+        $now = now();
+        if ((int) $schedule->day_of_week !== (int) $now->dayOfWeekIso) {
+            return response()->json([
+                'success' => false,
+                'reason_code' => 'wrong_schedule_day',
+                'message' => 'Presensi QR ditolak: Jadwal mata pelajaran ini bukan untuk hari ini.',
+            ], 422);
+        }
+
+        $startStr = strlen((string) $schedule->time_start) === 5 ? $schedule->time_start.':00' : (string) ($schedule->time_start ?: '07:00:00');
+        $endStr = strlen((string) $schedule->time_end) === 5 ? $schedule->time_end.':00' : (string) ($schedule->time_end ?: '17:00:00');
+        $earlyMinutes = (int) config('attendance.active_schedule_early_minutes', 15);
+        $windowStart = \Carbon\Carbon::parse($now->toDateString().' '.$startStr)->subMinutes($earlyMinutes);
+        $windowEnd = \Carbon\Carbon::parse($now->toDateString().' '.$endStr);
+
+        if ($now->lt($windowStart) || $now->gt($windowEnd)) {
+            return response()->json([
+                'success' => false,
+                'reason_code' => 'outside_schedule_time',
+                'message' => sprintf(
+                    'Presensi QR ditolak: Di luar jam mata pelajaran (%s - %s WIB).',
+                    substr($startStr, 0, 5),
+                    substr($endStr, 0, 5)
+                ),
+            ], 422);
+        }
+
         $student = $this->capture->resolveStudent($resolvedMethod, trim($data['identifier']));
 
         abort_unless($student, 404, 'Kartu siswa tidak dikenali.');
-        abort_unless(
-            $this->access->studentsForSchedule($schedule)->whereKey($student->id)->exists(),
-            422,
-            'Siswa tidak terdaftar pada rombel jadwal ini.'
-        );
+        if (! $this->access->studentsForSchedule($schedule)->whereKey($student->id)->exists()) {
+            return response()->json([
+                'success' => false,
+                'reason_code' => 'student_not_in_rombel',
+                'message' => "Presensi QR ditolak: {$student->nama_lengkap} bukan siswa pada rombel mata pelajaran ini.",
+            ], 422);
+        }
+
+        $existingAttendance = \App\Models\LmsPresensi::query()
+            ->where('jadwal_pelajaran_id', $schedule->id)
+            ->where('siswa_id', $student->id)
+            ->whereDate('tanggal', $now->toDateString())
+            ->first();
+
+        if ($existingAttendance && ! in_array($existingAttendance->status_hadir, ['belum_diverifikasi', 'belum_diisi', null, ''], true)) {
+            $statusLabel = ucfirst((string) $existingAttendance->status_hadir);
+
+            return response()->json([
+                'success' => false,
+                'reason_code' => 'already_attended',
+                'message' => "{$student->nama_lengkap} sudah melakukan presensi (Status: {$statusLabel}) pada jam pelajaran ini.",
+                'data' => [
+                    'existing_status' => $existingAttendance->status_hadir,
+                    'student' => $student->only(['id', 'full_name', 'class_id', 'kelas_id']),
+                ],
+            ], 422);
+        }
+
+        $permission = \App\Models\StudentAttendancePermission::query()
+            ->where('student_id', $student->id)
+            ->whereIn('status', ['approved', 'submitted', 'pending'])
+            ->whereDate('start_date', '<=', $now->toDateString())
+            ->whereDate('end_date', '>=', $now->toDateString())
+            ->latest()
+            ->first();
+
+        if ($permission) {
+            $typeLabel = match (strtolower((string) $permission->type)) {
+                'sakit' => 'Sakit',
+                'izin' => 'Izin',
+                'dispensasi' => 'Dispensasi',
+                default => ucfirst((string) ($permission->type ?? 'Izin')),
+            };
+            $permStatusLabel = $permission->status === 'approved' ? 'Disetujui' : 'Menunggu Verifikasi';
+
+            return response()->json([
+                'success' => false,
+                'reason_code' => 'parent_permission_exists',
+                'message' => "{$student->nama_lengkap} berstatus {$typeLabel} ({$permStatusLabel} dari orang tua)".($permission->reason ? ": {$permission->reason}" : '.'),
+                'data' => [
+                    'permission' => [
+                        'id' => $permission->id,
+                        'type' => $permission->type,
+                        'status' => $permission->status,
+                        'reason' => $permission->reason,
+                    ],
+                    'student' => array_merge(
+                        $student->only(['id', 'full_name', 'class_id', 'kelas_id']),
+                        ['nama_lengkap' => $student->nama_lengkap]
+                    ),
+                ],
+            ], 422);
+        }
 
         return response()->json([
             'success' => true,

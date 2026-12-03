@@ -67,7 +67,20 @@ class EnsureFoundationReadOnly
                         && $request->is('api/worship-assessment-settings', 'api/worship-assessment-settings/*')
                         && $user->can('worship_assessment.setting.manage');
 
-                    if (! $isAllowedProfile && ! $isAllowedNotification && ! $isAllowedGlobalPersonnel && ! $isAllowedAssessmentFormula && ! $isAllowedWorshipAssessment) {
+                    $isAllowedCalendarApproval = $method === 'POST'
+                        && $request->is(
+                            'api/academic-calendar/periods/*/approve',
+                            'api/academic-calendar/periods/*/reject',
+                            'api/academic-calendar/events/*/approve',
+                            'api/academic-calendar/events/*/reject'
+                        )
+                        && $user->can('academic.calendar.approve');
+
+                    $isAllowedCalendarGovernance = $isFoundationManager
+                        && $request->is('api/academic-calendar', 'api/academic-calendar/*')
+                        && $user->hasAnyPermission(['academic.calendar.manage', 'academic.calendar.approve', 'academic.manage', 'sistem.master_data']);
+
+                    if (! $isAllowedProfile && ! $isAllowedNotification && ! $isAllowedGlobalPersonnel && ! $isAllowedAssessmentFormula && ! $isAllowedWorshipAssessment && ! $isAllowedCalendarApproval && ! $isAllowedCalendarGovernance) {
                         return response()->json([
                             'status' => 'error',
                             'message' => 'Akses ditolak. Role dengan mode baca saja (read-only) tidak memiliki akses mutasi data operasional.',

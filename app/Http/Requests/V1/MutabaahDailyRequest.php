@@ -18,10 +18,18 @@ class MutabaahDailyRequest extends FormRequest
             default => 'mutabaah.daily.view',
         };
 
+        $teacherFallbackPerm = match ($permission) {
+            'mutabaah.daily.input' => $user && ($user->can('teacher.mutabaah.create') || $user->can('teacher.mutabaah.update')),
+            'mutabaah.daily.finalize' => $user && $user->can('teacher.mutabaah.update'),
+            'mutabaah.daily.view' => $user && $user->can('teacher.mutabaah.view'),
+            default => false,
+        };
+
         return $user && (
             $user->hasRole('Super Admin')
             || $user->can($permission)
             || ($permission !== 'mutabaah.daily.reopen' && $user->can('tahfizh.mutabaah_yaumiyah'))
+            || $teacherFallbackPerm
         );
     }
 

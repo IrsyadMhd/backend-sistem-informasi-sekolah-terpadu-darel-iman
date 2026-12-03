@@ -15,5 +15,5 @@ Schedule::command('cbt:auto-timeout')->everyMinute();
 Schedule::command('kbm:auto-close-sessions')->dailyAt('17:00');
 Schedule::command('kbm:auto-close-sessions')->dailyAt('23:59');
 
-// Sinkronisasi snapshot tagihan & status SIPDEI ke database setiap 15 menit
-Schedule::command('sipdei:sync-portal-gates')->everyFifteenMinutes()->withoutOverlapping();
+// Sinkronisasi status top up saldo belanja yang masih MENUNGGU ke SIPDEI setiap 2 menit
+Schedule::command('wallet:sync-pending-topups')->everyTwoMinutes()->withoutOverlapping();

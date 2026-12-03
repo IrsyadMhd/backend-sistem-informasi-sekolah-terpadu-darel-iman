@@ -6,6 +6,8 @@ use App\Contracts\SipdeiProviderInterface;
 use App\Models\SiteSetting;
 use App\Models\Student;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class ChildPortalGateService
 {
@@ -26,9 +28,67 @@ class ChildPortalGateService
     public const GATE_AMBIGUOUS_NIS = 'AMBIGUOUS_NIS';
     public const GATE_PENDING_VERIFICATION = 'PENDING_VERIFICATION';
 
+    public const DEFAULT_UNLOCKED_MENUS_UNPAID = ['bills', 'quran', 'doa'];
+
+    public const STUDENT_MENU_KEYS = [
+        'ringkasan', 'profile', 'announcements', 'schedules', 'materials',
+        'assignments', 'tahfizh', 'grades', 'student-notes', 'discipline',
+        'mutabaah', 'attendance', 'kisi', 'ujian', 'hasil', 'bills',
+        'quran', 'doa',
+    ];
+
     public function __construct(
         private readonly SipdeiProviderInterface $sipdeiService
     ) {}
+
+    public static function defaultStudentGateSettings(): array
+    {
+        return [
+            'enabled' => (bool) config('portal_gate.enabled', true),
+            'lock_on_nis_not_found' => (bool) config('portal_gate.lock_on_nis_not_found', true),
+            'lock_on_unpaid' => (bool) config('portal_gate.lock_on_unpaid', true),
+            'unlocked_menus_unpaid' => self::DEFAULT_UNLOCKED_MENUS_UNPAID,
+        ];
+    }
+
+    public static function normalizeStudentGateSettings(array $raw): array
+    {
+        $defaults = self::defaultStudentGateSettings();
+        $menus = $raw['unlocked_menus_unpaid'] ?? $defaults['unlocked_menus_unpaid'];
+        if (!is_array($menus)) {
+            $menus = $defaults['unlocked_menus_unpaid'];
+        }
+        $filteredMenus = array_values(array_unique(array_intersect(
+            array_map('strval', $menus),
+            self::STUDENT_MENU_KEYS
+        )));
+
+        return [
+            'enabled' => array_key_exists('enabled', $raw) ? (bool) $raw['enabled'] : $defaults['enabled'],
+            'lock_on_nis_not_found' => array_key_exists('lock_on_nis_not_found', $raw) ? (bool) $raw['lock_on_nis_not_found'] : $defaults['lock_on_nis_not_found'],
+            'lock_on_unpaid' => array_key_exists('lock_on_unpaid', $raw) ? (bool) $raw['lock_on_unpaid'] : $defaults['lock_on_unpaid'],
+            'unlocked_menus_unpaid' => $filteredMenus,
+        ];
+    }
+
+    public static function getStudentGateSettings(): array
+    {
+        return Cache::remember('student_portal_gate_settings', 300, function () {
+            try {
+                $row = DB::table('school_settings')->where('setting_key', 'student_portal_gate')->first();
+                if ($row && $row->setting_value !== null) {
+                    $parsed = is_string($row->setting_value) ? json_decode($row->setting_value, true) : $row->setting_value;
+                    if (is_array($parsed)) {
+                        return self::normalizeStudentGateSettings($parsed);
+                    }
+                }
+            } catch (\Throwable $e) {
+                // Fallback ke default config jika tabel belum tersedia
+            }
+
+            return self::defaultStudentGateSettings();
+        });
+    }
 
     /**
      * Resolve SIPDEI billing state & formatted bills for a specific student.
@@ -36,9 +96,14 @@ class ChildPortalGateService
     public function resolveBillingState(Student $student, array $filters = [], bool $forceRefresh = false): array
     {
         $isDefaultPage = empty($filters['page']) || (int) $filters['page'] === 1;
+        $cacheTtl = max(10, (int) (SiteSetting::current()->sipdei_cache_ttl ?? 600));
+        $isSnapshotFresh = $student->portal_gate_synced_at !== null
+            && $student->portal_gate_synced_at->diffInSeconds(Carbon::now()) < $cacheTtl;
+
         if (
             !$forceRefresh
             && $isDefaultPage
+            && $isSnapshotFresh
             && is_array($student->portal_gate_snapshot)
             && !empty($student->portal_gate_snapshot)
         ) {
@@ -270,9 +335,9 @@ class ChildPortalGateService
     /**
      * Evaluate whether a student's operational portal features are unlocked for current Asia/Jakarta period.
      */
-    public function evaluatePortalAccess(Student $student): array
+    public function evaluatePortalAccess(Student $student, bool $forceRefresh = false): array
     {
-        $billingState = $this->resolveBillingState($student, ['limit' => 50]);
+        $billingState = $this->resolveBillingState($student, ['limit' => 50], $forceRefresh);
         return $this->evaluatePortalAccessFromState($student, $billingState);
     }
 
@@ -284,7 +349,8 @@ class ChildPortalGateService
         $tz = config('portal_gate.timezone', 'Asia/Jakarta');
         $now = Carbon::now($tz);
         $currentPeriod = $now->format('Y-m');
-        $gateEnabled = (bool) config('portal_gate.enabled', true);
+        $gateSettings = self::getStudentGateSettings();
+        $gateEnabled = (bool) ($gateSettings['enabled'] ?? config('portal_gate.enabled', true));
 
         $sipdeiStatus = $billingState['sipdei_status'];
 
@@ -293,11 +359,31 @@ class ChildPortalGateService
             'current_period' => $currentPeriod,
             'sipdei_status' => $sipdeiStatus,
             'student' => $billingState['student_context'],
+            'cbt_enabled' => $student->educationUnit ? $student->educationUnit->isCbtEnabled() : false,
+            'unlocked_menus' => $gateSettings['unlocked_menus_unpaid'] ?? self::DEFAULT_UNLOCKED_MENUS_UNPAID,
         ];
 
-        $result = $this->computeGateDecision($base, $billingState, $now, $tz, $currentPeriod, $gateEnabled);
+        $result = $this->computeGateDecision($base, $billingState, $now, $tz, $currentPeriod, $gateEnabled, $gateSettings);
 
         if ($student->hasActivePortalGateOverride($now) && ($result['allowed'] ?? true) === false) {
+            $meta = is_array($student->metadata) ? $student->metadata : [];
+            $customMenus = $meta['portal_gate_unlocked_menus'] ?? null;
+
+            if (is_array($customMenus)) {
+                $filteredCustomMenus = array_values(array_unique(array_intersect(
+                    array_map('strval', $customMenus),
+                    self::STUDENT_MENU_KEYS
+                )));
+                return array_merge($result, [
+                    'allowed' => false,
+                    'unlocked_menus' => $filteredCustomMenus,
+                    'manual_override' => true,
+                    'manual_partial_unlock' => true,
+                    'override_reason' => $student->portal_gate_unlock_reason,
+                    'override_until' => $student->portal_gate_unlocked_until?->toIso8601String(),
+                ]);
+            }
+
             return array_merge($result, [
                 'allowed' => true,
                 'gate_code' => null,
@@ -317,28 +403,33 @@ class ChildPortalGateService
         Carbon $now,
         string $tz,
         string $currentPeriod,
-        bool $gateEnabled
+        bool $gateEnabled,
+        array $gateSettings = []
     ): array {
         $sipdeiStatus = $billingState['sipdei_status'];
+        $lockOnNisNotFound = (bool) ($gateSettings['lock_on_nis_not_found'] ?? config('portal_gate.lock_on_nis_not_found', true));
+        $lockOnUnpaid = (bool) ($gateSettings['lock_on_unpaid'] ?? config('portal_gate.lock_on_unpaid', true));
 
         if ($sipdeiStatus === self::STATUS_NIS_NOT_FOUND) {
-            $locked = $gateEnabled && (bool) config('portal_gate.lock_on_nis_not_found', true);
-            return $base + [
+            $locked = $gateEnabled && $lockOnNisNotFound;
+            return array_merge($base, [
                 'allowed' => !$locked,
+                'unlocked_menus' => $locked ? [] : ($base['unlocked_menus'] ?? self::DEFAULT_UNLOCKED_MENUS_UNPAID),
                 'payment_status' => self::GATE_NIS_NOT_FOUND,
                 'gate_code' => $locked ? 'CHILD_NIS_NOT_FOUND' : null,
                 'reason' => 'Data anak dengan NIS ini belum ditemukan pada sistem SIPDEI. Silakan hubungi Admin Sekolah.',
-            ];
+            ]);
         }
 
         if ($sipdeiStatus === self::STATUS_AMBIGUOUS_NIS) {
             $locked = $gateEnabled && (bool) config('portal_gate.lock_on_ambiguous_nis', true);
-            return $base + [
+            return array_merge($base, [
                 'allowed' => !$locked,
+                'unlocked_menus' => $locked ? [] : ($base['unlocked_menus'] ?? self::DEFAULT_UNLOCKED_MENUS_UNPAID),
                 'payment_status' => self::GATE_AMBIGUOUS_NIS,
                 'gate_code' => $locked ? 'CHILD_NIS_AMBIGUOUS' : null,
                 'reason' => 'Data NIS anak perlu diverifikasi oleh Admin Sekolah di SIPDEI.',
-            ];
+            ]);
         }
 
         if (in_array($sipdeiStatus, [
@@ -422,7 +513,7 @@ class ChildPortalGateService
         }
 
         if ($hasPartial) {
-            $locked = $gateEnabled && (bool) config('portal_gate.lock_on_partial', true);
+            $locked = $gateEnabled && $lockOnUnpaid && (bool) config('portal_gate.lock_on_partial', true);
             return $base + [
                 'allowed' => !$locked,
                 'payment_status' => self::GATE_PARTIAL,
@@ -433,7 +524,7 @@ class ChildPortalGateService
         }
 
         if ($hasUnpaidPastGrace) {
-            $locked = $gateEnabled && (bool) config('portal_gate.lock_on_unpaid', true);
+            $locked = $gateEnabled && $lockOnUnpaid;
             return $base + [
                 'allowed' => !$locked,
                 'payment_status' => self::GATE_UNPAID,

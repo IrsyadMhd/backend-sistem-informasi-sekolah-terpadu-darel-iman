@@ -63,7 +63,7 @@ class SubjectController extends Controller
                 );
             } elseif ($userUnitId) {
                 $filters['unit_pendidikan_id'] = $userUnitId;
-            } elseif (! empty($allowedUnitIds)) {
+            } else {
                 $filters['allowed_unit_ids'] = $allowedUnitIds;
             }
         }
@@ -91,9 +91,25 @@ class SubjectController extends Controller
      */
     public function dropdown(Request $request): JsonResponse
     {
-        $options = $this->subjectService->dapatkanOpsiDropdown($request->only([
-            'search', 'unit_pendidikan_id', 'kurikulum_id',
-        ]));
+        $filters = $request->only(['search', 'unit_pendidikan_id', 'kurikulum_id']);
+        $user = $request->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
+
+        if ($user && ! $accessScope->hasGlobalScope($user)) {
+            $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+            if (! empty($filters['unit_pendidikan_id']) && $filters['unit_pendidikan_id'] !== 'all' && $filters['unit_pendidikan_id'] !== 'semua') {
+                abort_unless(
+                    in_array($filters['unit_pendidikan_id'], $allowedUnitIds, true),
+                    403,
+                    'Unit pendidikan tidak berada dalam cakupan akun.'
+                );
+            } else {
+                unset($filters['unit_pendidikan_id']);
+                $filters['allowed_unit_ids'] = $allowedUnitIds;
+            }
+        }
+
+        $options = $this->subjectService->dapatkanOpsiDropdown($filters);
 
         return response()->json([
             'status' => 'success',

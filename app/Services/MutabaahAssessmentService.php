@@ -33,15 +33,42 @@ class MutabaahAssessmentService
             ->orderByDesc('priority')->first();
     }
 
-    public function parentRules(Student $student, string $date)
+    public function resolveProgramType(Student $student, string $date): ?string
     {
         $program = $this->program($student, $date);
+        if ($program?->program_type) {
+            return strtolower((string) $program->program_type);
+        }
+
+        $unitProgram = strtolower(trim((string) ($student->educationUnit?->program_type ?? '')));
+        if ($unitProgram !== '') {
+            return $unitProgram;
+        }
+
+        $activeSettingType = EducationProgramSetting::query()
+            ->where('is_active', true)
+            ->orderByDesc('updated_at')
+            ->value('program_type');
+        if ($activeSettingType) {
+            return strtolower((string) $activeSettingType);
+        }
+
+        $ruleProgramType = MutabaahInputRule::query()
+            ->where('is_active', true)
+            ->value('program_type');
+
+        return $ruleProgramType ? strtolower((string) $ruleProgramType) : null;
+    }
+
+    public function parentRules(Student $student, string $date)
+    {
+        $programType = $this->resolveProgramType($student, $date);
         $period = $this->period($student, $date);
-        if (! $program) return collect();
+        if (! $programType) return collect();
 
         $weekday = Carbon::parse($date)->dayOfWeekIso;
         return MutabaahInputRule::query()->with('agendaItem')->where('is_active', true)
-            ->where('program_type', $program->program_type)
+            ->where('program_type', $programType)
             ->whereIn('input_source', ['parent', 'either'])
             ->where(fn ($q) => $q->whereNull('assessment_period_id')->when($period, fn ($x) => $x->orWhere('assessment_period_id', $period->id)))
             ->orderByRaw('CASE WHEN assessment_period_id IS NULL THEN 0 ELSE 1 END DESC')->orderByDesc('priority')->get()

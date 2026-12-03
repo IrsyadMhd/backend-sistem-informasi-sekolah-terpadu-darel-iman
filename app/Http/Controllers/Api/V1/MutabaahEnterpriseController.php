@@ -220,21 +220,36 @@ return response()->json(['success' => true, 'message' => $this->service->bulkRes
         $cacheKey = 'mutabaah_options_' . ($unitId ?? 'all');
         $data = Cache::remember($cacheKey, 1800, function () use ($unitId) {
             return [
-                'categories' => MutabaahCategory::where('is_active', true)->orderBy('sort_order')->get(['id', 'code', 'name']),
-                'agendas' => MutabaahAgendaItem::active()->orderBy('sort_order')->get(['id', 'code', 'name']),
-                'templates' => MutabaahTemplate::active()->when($unitId, fn ($q, $id) => $q->where('education_unit_id', $id))->orderBy('name')->get(['id', 'code', 'name']),
-                'units' => EducationUnit::where('is_active', true)->when($unitId, fn ($q, $id) => $q->whereKey($id))->orderBy('name')->get(['id', 'name', 'jenis_unit_id']),
-                'jenis_units' => JenisUnitPendidikan::where('status', true)->orderBy('urutan')->get(['uuid', 'singkatan', 'nama_jenis']),
-                'employees' => Employee::where('status', 'Aktif')->when($unitId, fn ($q, $id) => $q->where('unit_id', $id))->orderBy('nama_lengkap')->get(['id', 'nama_lengkap', 'unit_id']),
-                'students' => Student::active()->when($unitId, fn ($q, $id) => $q->where('unit_id', $id))->orderBy('full_name')->get(['id', 'full_name', 'nis', 'unit_id', 'class_id']),
+                'categories' => MutabaahCategory::where('is_active', true)->orderBy('sort_order')->toBase()->get(['id', 'code', 'name']),
+                'agendas' => MutabaahAgendaItem::active()->orderBy('sort_order')->toBase()->get(['id', 'code', 'name'])->map(function ($ag) {
+                    $rule = \Illuminate\Support\Facades\DB::table('mutabaah_input_rules')
+                        ->where('agenda_item_id', $ag->id)
+                        ->where('is_active', true)
+                        ->first();
+                    $scope = 'school';
+                    if ($rule) {
+                        if ($rule->program_type === 'boarding' || $rule->location === 'boarding') {
+                            $scope = 'boarding';
+                        } elseif ($rule->location === 'home' || $rule->input_source === 'parent') {
+                            $scope = 'home';
+                        }
+                    }
+                    $ag->activity_scope = $scope;
+                    return $ag;
+                }),
+                'templates' => MutabaahTemplate::active()->when($unitId, fn ($q, $id) => $q->where('education_unit_id', $id))->orderBy('name')->toBase()->get(['id', 'code', 'name', 'education_unit_id']),
+                'units' => EducationUnit::where('is_active', true)->when($unitId, fn ($q, $id) => $q->whereKey($id))->orderBy('name')->toBase()->get(['id', 'name', 'code', 'level', 'program_type', 'jenis_unit_id']),
+                'jenis_units' => JenisUnitPendidikan::where('status', true)->orderBy('urutan')->toBase()->get(['uuid', 'singkatan', 'nama_jenis']),
+                'employees' => Employee::where('status', 'Aktif')->when($unitId, fn ($q, $id) => $q->where('unit_id', $id))->orderBy('nama_lengkap')->limit(300)->toBase()->get(['id', 'nama_lengkap', 'unit_id']),
+                'students' => Student::active()->when($unitId, fn ($q, $id) => $q->where('unit_id', $id))->orderBy('full_name')->limit(500)->toBase()->get(['id', 'full_name', 'nis', 'unit_id', 'class_id', 'kelas_id']),
                 'supervisor_assignments' => MutabaahSupervisorAssignment::active()->when($unitId, fn ($q, $id) => $q->where('education_unit_id', $id))->with('employee:id,nama_lengkap')->get()->map(fn ($assignment) => [
                     'id' => $assignment->id,
                     'name' => $assignment->employee?->nama_lengkap.' · '.str($assignment->supervisor_type->value)->replace('_', ' ')->title(),
-                ]),
-                'classes' => Kelas::where('status', 'Aktif')->when($unitId, fn ($q, $id) => $q->where('unit_pendidikan_id', $id))->orderBy('nama_kelas')->get(['id', 'nama_kelas', 'unit_pendidikan_id', 'jenjang']),
-                'school_classes' => SchoolClass::when($unitId, fn ($q, $id) => $q->whereIn('id', Student::active()->where('unit_id', $id)->whereNotNull('class_id')->select('class_id')))->orderBy('name')->get(['id', 'name', 'level', 'academic_year_id', 'semester_id']),
-                'semesters' => Semester::where('is_active', true)->get(['id', 'name', 'academic_year_id']),
-                'academic_years' => AcademicYear::orderByDesc('start_date')->get(['id', 'name', 'is_active']),
+                ])->values()->all(),
+                'classes' => Kelas::where('status', 'Aktif')->when($unitId, fn ($q, $id) => $q->where('unit_pendidikan_id', $id))->orderBy('nama_kelas')->toBase()->get(['id', 'nama_kelas', 'unit_pendidikan_id', 'jenjang']),
+                'school_classes' => SchoolClass::when($unitId, fn ($q, $id) => $q->whereIn('id', Student::active()->where('unit_id', $id)->whereNotNull('class_id')->select('class_id')))->orderBy('name')->toBase()->get(['id', 'name', 'level', 'academic_year_id', 'semester_id']),
+                'semesters' => Semester::where('is_active', true)->toBase()->get(['id', 'name', 'academic_year_id']),
+                'academic_years' => AcademicYear::orderByDesc('start_date')->toBase()->get(['id', 'name', 'is_active']),
             ];
         });
 

@@ -53,11 +53,14 @@ class ProvisionDefaultUserPasswordsSeeder extends Seeder
                         : null;
 
                     if (! $emailCandidate || isset($existingEmails[$emailCandidate])) {
-                        $cleanNiy = preg_replace('/[^a-zA-Z0-9]/', '', strtolower($emp->niy));
-                        $emailCandidate = $cleanNiy . '@pegawai.dareliman.sch.id';
+                        $nameSlug = Str::slug($emp->nama_lengkap, '.');
+                        if ($nameSlug === '') {
+                            $nameSlug = preg_replace('/[^a-zA-Z0-9]/', '', strtolower($emp->niy));
+                        }
+                        $emailCandidate = $nameSlug . '@dareliman.sch.id';
                         $counter = 1;
                         while (isset($existingEmails[$emailCandidate])) {
-                            $emailCandidate = $cleanNiy . '.' . $counter++ . '@pegawai.dareliman.sch.id';
+                            $emailCandidate = $nameSlug . '.' . $counter++ . '@dareliman.sch.id';
                         }
                     }
 

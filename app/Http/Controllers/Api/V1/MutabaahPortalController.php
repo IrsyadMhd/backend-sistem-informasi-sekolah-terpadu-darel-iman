@@ -59,12 +59,36 @@ class MutabaahPortalController extends Controller
         return $this->ok('Riwayat siswa berhasil dimuat.', $this->service->history($this->service->ownStudent($request->user()), $this->historyFilters($request)));
     }
 
+    public function reportPreview(Request $request, string $studentId): JsonResponse
+    {
+        $this->allow($request, 'mutabaah.daily.view', 'mutabaah.parent.monitor');
+        $student = $this->service->parentStudent($request->user(), $studentId);
+        $data = $this->service->buildWeeklyPdfData(
+            $student,
+            $request->query('date'),
+            (string) $request->query('range', 'pekanan'),
+            $request->query('date_from'),
+            $request->query('date_to'),
+            (string) $request->query('scope', 'all')
+        );
+
+        return response()->json(['success' => true, 'data' => $data]);
+    }
+
     public function exportWeeklyPdf(Request $request, string $studentId)
     {
         $this->allow($request, 'mutabaah.daily.view', 'mutabaah.parent.monitor');
         $student = $this->service->parentStudent($request->user(), $studentId);
-        $data = $this->service->buildWeeklyPdfData($student, $request->query('date'));
-        $filename = 'mutabaah-pekanan-' . \Illuminate\Support\Str::slug($student->full_name) . '-' . now()->format('Ymd') . '.pdf';
+        $range = (string) $request->query('range', 'pekanan');
+        $data = $this->service->buildWeeklyPdfData(
+            $student,
+            $request->query('date'),
+            $range,
+            $request->query('date_from'),
+            $request->query('date_to'),
+            (string) $request->query('scope', 'all')
+        );
+        $filename = "mutabaah-{$range}-" . \Illuminate\Support\Str::slug($student->full_name) . '-' . now()->format('Ymd') . '.pdf';
 
         return \Barryvdh\DomPDF\Facade\Pdf::loadView('reports.mutabaah-weekly-report', $data)
             ->setPaper('a4', 'portrait')
@@ -75,8 +99,16 @@ class MutabaahPortalController extends Controller
     {
         $this->allow($request, 'mutabaah.daily.view');
         $student = $this->service->ownStudent($request->user());
-        $data = $this->service->buildWeeklyPdfData($student, $request->query('date'));
-        $filename = 'mutabaah-pekanan-' . \Illuminate\Support\Str::slug($student->full_name) . '-' . now()->format('Ymd') . '.pdf';
+        $range = (string) $request->query('range', 'pekanan');
+        $data = $this->service->buildWeeklyPdfData(
+            $student,
+            $request->query('date'),
+            $range,
+            $request->query('date_from'),
+            $request->query('date_to'),
+            (string) $request->query('scope', 'all')
+        );
+        $filename = "mutabaah-{$range}-" . \Illuminate\Support\Str::slug($student->full_name) . '-' . now()->format('Ymd') . '.pdf';
 
         return \Barryvdh\DomPDF\Facade\Pdf::loadView('reports.mutabaah-weekly-report', $data)
             ->setPaper('a4', 'portrait')
@@ -92,8 +124,16 @@ class MutabaahPortalController extends Controller
         } else {
             $student = $this->service->ownStudent($request->user());
         }
-        $data = $this->service->buildWeeklyPdfData($student, $request->query('date'));
-        $filename = 'mutabaah-pekanan-' . \Illuminate\Support\Str::slug($student->full_name) . '-' . now()->format('Ymd') . '.pdf';
+        $range = (string) $request->query('range', 'pekanan');
+        $data = $this->service->buildWeeklyPdfData(
+            $student,
+            $request->query('date'),
+            $range,
+            $request->query('date_from'),
+            $request->query('date_to'),
+            (string) $request->query('scope', 'all')
+        );
+        $filename = "mutabaah-{$range}-" . \Illuminate\Support\Str::slug($student->full_name) . '-' . now()->format('Ymd') . '.pdf';
 
         return \Barryvdh\DomPDF\Facade\Pdf::loadView('reports.mutabaah-weekly-report', $data)
             ->setPaper('a4', 'portrait')

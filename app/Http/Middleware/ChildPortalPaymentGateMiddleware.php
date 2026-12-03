@@ -26,8 +26,13 @@ class ChildPortalPaymentGateMiddleware
             return $next($request);
         }
 
-        // Privileged staff (Super Admin, Admin, TU, etc.) are not gated by child payment status
-        if ($user->hasAnyRole(['Super Admin', 'super_admin', 'Admin', 'admin', 'Yayasan', 'yayasan', 'Tata Usaha', 'tu', 'Operator', 'operator'])) {
+        // Privileged staff (Super Admin, Admin, TU, etc.) and Parents are not gated
+        // Penguncian hanya berlaku untuk halaman Menu Siswa
+        if ($user->hasAnyRole(['Super Admin', 'super_admin', 'Admin', 'admin', 'Yayasan', 'yayasan', 'Tata Usaha', 'tu', 'Operator', 'operator', 'Orang Tua', 'orang_tua', 'orang-tua', 'Orangtua', 'Wali Murid', 'parent'])) {
+            return $next($request);
+        }
+
+        if (ParentModel::query()->where('user_id', $user->id)->exists() && !Student::query()->where('user_id', $user->id)->exists()) {
             return $next($request);
         }
 
@@ -38,6 +43,11 @@ class ChildPortalPaymentGateMiddleware
 
         $access = $this->gateService->evaluatePortalAccess($student);
         if (!empty($access['allowed'])) {
+            return $next($request);
+        }
+
+        // Jika menu yang diakses dibuka kuncinya melalui Pengaturan (saat SPP tertunggak)
+        if ($this->isRequestMenuUnlocked($request, $access)) {
             return $next($request);
         }
 
@@ -67,6 +77,43 @@ class ChildPortalPaymentGateMiddleware
         }
 
         return Student::query()->with('educationUnit')->where('user_id', $user->id)->first();
+    }
+
+    private function isRequestMenuUnlocked(Request $request, array $access): bool
+    {
+        if (empty($access['manual_partial_unlock']) && in_array($access['gate_code'] ?? '', ['CHILD_NIS_NOT_FOUND', 'CHILD_NIS_AMBIGUOUS'], true)) {
+            return false;
+        }
+
+        $unlocked = $access['unlocked_menus'] ?? [];
+        if (!is_array($unlocked) || empty($unlocked)) {
+            return false;
+        }
+
+        $path = ltrim($request->path(), '/');
+        $map = [
+            'schedules' => 'api/portal/schedules',
+            'ringkasan' => 'api/portal/today-live-timeline',
+            'materials' => 'api/portal/materials',
+            'assignments' => 'api/portal/assignments',
+            'grades' => 'api/portal/grades',
+            'tahfizh' => 'api/portal/tahfizh',
+            'mutabaah' => 'api/portal/mutabaah',
+            'attendance' => 'api/portal/attendance',
+            'student-notes' => 'api/portal/student-notes',
+            'discipline' => 'api/portal/discipline-summary',
+            'kisi' => 'api/portal/exam-grids',
+            'ujian' => 'api/portal/cbt',
+            'hasil' => 'api/portal/exam-results',
+        ];
+
+        foreach ($unlocked as $menuKey) {
+            if (isset($map[$menuKey]) && str_starts_with($path, $map[$menuKey])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
 

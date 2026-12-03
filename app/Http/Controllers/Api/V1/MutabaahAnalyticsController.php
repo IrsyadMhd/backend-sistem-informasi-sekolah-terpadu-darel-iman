@@ -69,10 +69,11 @@ class MutabaahAnalyticsController extends Controller
             'supervisor_assignment_id' => ['nullable', 'uuid'],
             'agenda_item_id' => ['nullable', 'uuid'],
             'signature_status' => ['nullable', 'in:signed,unsigned'],
+            'evaluation_category' => ['nullable', 'in:target_met,needing_guidance,critical'],
             'search' => ['nullable', 'string', 'max:100'],
             'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
-            'sort' => ['nullable', 'in:s.full_name,c.name,progress'],
+            'sort' => ['nullable', 'in:s.full_name,c.name,progress,progress_today,progress_week,supervisor,today_status'],
             'direction' => ['nullable', 'in:asc,desc'],
         ]);
     }

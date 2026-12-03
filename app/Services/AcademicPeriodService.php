@@ -4,6 +4,8 @@ namespace App\Services;
 
 use App\Models\AcademicYear;
 use App\Models\Semester;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class AcademicPeriodService
 {
@@ -14,6 +16,34 @@ class AcademicPeriodService
     {
         self::$cachedYear = null;
         self::$cachedSemester = null;
+    }
+
+    /**
+     * Aktifkan semester secara resmi melalui Single Source of Truth.
+     * Menolak aktivasi jika Tahun Ajaran induk tidak berstatus aktif.
+     */
+    public static function activateSemester(Semester $semester): Semester
+    {
+        return DB::transaction(function () use ($semester) {
+            $lockedSemester = Semester::query()->whereKey($semester->id)->lockForUpdate()->firstOrFail();
+            $academicYear = AcademicYear::query()->whereKey($lockedSemester->academic_year_id)->lockForUpdate()->first();
+
+            if (! $academicYear || ! $academicYear->is_active) {
+                throw ValidationException::withMessages([
+                    'is_active' => ['Tidak dapat mengaktifkan semester karena Tahun Ajaran induk tidak aktif.'],
+                ]);
+            }
+
+            Semester::query()
+                ->where('id', '!=', $lockedSemester->id)
+                ->where('is_active', true)
+                ->update(['is_active' => false]);
+
+            $lockedSemester->update(['is_active' => true]);
+            self::clearCache();
+
+            return $lockedSemester->fresh(['academicYear:id,name,start_date,end_date,is_active']);
+        });
     }
 
     /**

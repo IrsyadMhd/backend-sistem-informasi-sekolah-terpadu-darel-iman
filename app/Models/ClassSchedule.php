@@ -46,6 +46,7 @@ class ClassSchedule extends Model
         'nama_hari',
         'start_time',
         'end_time',
+        'employee_ids',
     ];
 
     // Peta nama hari
@@ -81,6 +82,15 @@ class ClassSchedule extends Model
         return $this->attributes['time_end'] ?? null;
     }
 
+    public function getEmployeeIdsAttribute(): array
+    {
+        if ($this->relationLoaded('employees') && $this->employees->isNotEmpty()) {
+            return $this->employees->pluck('id')->values()->all();
+        }
+
+        return ! empty($this->employee_id) ? [$this->employee_id] : [];
+    }
+
     // --- Relations (Primer) ---
 
     /** Kelas (dari tbl_kelas — sumber primer) */
@@ -93,6 +103,15 @@ class ClassSchedule extends Model
     public function employee()
     {
         return $this->belongsTo(Employee::class, 'employee_id');
+    }
+
+    /** Daftar seluruh guru pengampu (utama + pendamping/tim) */
+    public function employees()
+    {
+        return $this->belongsToMany(Employee::class, 'class_schedule_teachers', 'class_schedule_id', 'employee_id')
+            ->withPivot('is_primary')
+            ->withTimestamps()
+            ->orderByDesc('class_schedule_teachers.is_primary');
     }
 
     // --- Relations (Legacy / Backward Compat) ---

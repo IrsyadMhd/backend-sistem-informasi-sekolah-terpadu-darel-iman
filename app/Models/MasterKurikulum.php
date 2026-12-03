@@ -21,11 +21,18 @@ class MasterKurikulum extends Model
         'jenis_kurikulum',
         'unit_pendidikan_id',
         'jenjang',
+        'program_type',
+        'version',
+        'parent_kurikulum_id',
         'tahun_ajaran_id',
         'semester_id',
         'tanggal_mulai',
         'tanggal_selesai',
         'status',
+        'approval_status',
+        'approved_by',
+        'approved_at',
+        'approval_notes',
         'deskripsi',
         'created_by',
         'updated_by',
@@ -36,8 +43,10 @@ class MasterKurikulum extends Model
     {
         return [
             'status' => 'boolean',
+            'version' => 'integer',
             'tanggal_mulai' => 'date',
             'tanggal_selesai' => 'date',
+            'approved_at' => 'datetime',
             'created_at' => 'datetime',
             'updated_at' => 'datetime',
             'deleted_at' => 'datetime',
@@ -100,6 +109,16 @@ class MasterKurikulum extends Model
         return $this->belongsTo(User::class, 'deleted_by');
     }
 
+    public function approver(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'approved_by');
+    }
+
+    public function parentKurikulum(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'parent_kurikulum_id');
+    }
+
     /**
      * Scope Filter Data
      */
@@ -150,6 +169,18 @@ class MasterKurikulum extends Model
         $query->when($filters['tahun_ajaran_id'] ?? null, function ($q, $tahunId) {
             if ($tahunId !== '' && $tahunId !== 'semua') {
                 $q->where('tahun_ajaran_id', $tahunId);
+            }
+        });
+
+        $query->when($filters['program_type'] ?? null, function ($q, $programType) {
+            if ($programType !== '' && $programType !== 'semua') {
+                $q->where('program_type', strtolower((string) $programType));
+            }
+        });
+
+        $query->when($filters['approval_status'] ?? null, function ($q, $approvalStatus) {
+            if ($approvalStatus !== '' && $approvalStatus !== 'semua') {
+                $q->where('approval_status', strtolower((string) $approvalStatus));
             }
         });
 

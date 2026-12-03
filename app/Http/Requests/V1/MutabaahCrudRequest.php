@@ -46,13 +46,16 @@ class MutabaahCrudRequest extends FormRequest
             ],
             'agendas' => [
                 'category_id' => ['required', 'uuid', 'exists:mutabaah_categories,id'],
-                'code' => ['required', 'string', 'max:40', $unique('mutabaah_agenda_items')],
+                'code' => ['nullable', 'string', 'max:40', $unique('mutabaah_agenda_items')],
                 'name' => ['required', 'string', 'max:180'],
                 'input_type' => ['required', Rule::in(['status', 'yes_no', 'checklist', 'number', 'duration', 'pages', 'verses', 'text'])],
-                'weight' => ['required', 'numeric', 'min:0'],
+                'weight' => ['nullable', 'numeric', 'min:0'],
                 'icon' => ['nullable', 'string', 'max:60'], 'color' => ['nullable', 'string', 'max:20'],
                 'sort_order' => ['nullable', 'integer', 'min:0'],
                 'is_active' => ['required', 'boolean'], 'description' => ['nullable', 'string', 'max:1000'],
+                'activity_scope' => ['nullable', Rule::in(['school', 'home', 'boarding'])],
+                'education_unit_ids' => ['nullable', 'array'],
+                'education_unit_ids.*' => ['uuid', 'exists:education_units,id'],
             ],
             'templates' => [
                 'code' => ['required', 'string', 'max:40', $unique('mutabaah_templates')],
