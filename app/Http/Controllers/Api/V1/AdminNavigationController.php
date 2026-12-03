@@ -870,6 +870,8 @@ class AdminNavigationController extends Controller
             ['id' => '/dashboard/master-hak-akses', 'label' => 'Master Hak Akses & Akun'],
             ['id' => '/dashboard/akademik/kurikulum', 'label' => 'Kurikulum'],
             ['id' => '/dashboard/akademik/jadwal', 'label' => 'Jadwal Pelajaran'],
+            ['id' => '/dashboard/lms/capaian-pembelajaran', 'label' => 'LMS Capaian Pembelajaran (CP)'],
+            ['id' => '/dashboard/lms/tujuan-pembelajaran', 'label' => 'LMS Tujuan Pembelajaran (TP)'],
             ['id' => '/dashboard/lms/modul-ajar', 'label' => 'LMS Modul Ajar'],
             ['id' => '/dashboard/lms/materi', 'label' => 'LMS Materi Pembelajaran'],
             ['id' => '/dashboard/lms/penugasan', 'label' => 'LMS Penugasan'],

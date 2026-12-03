@@ -59,6 +59,7 @@ class UpdateEducationUnitRequest extends FormRequest
             ],
             'level' => ['nullable', 'string', 'max:50'],
             'program_type' => ['nullable', 'string', 'in:fullday,boarding'],
+            'cbt_enabled' => ['nullable', 'boolean'],
             'jam_masuk' => ['nullable', 'string', 'max:10'],
             'jam_pulang' => ['nullable', 'string', 'max:10'],
             'jam_kegiatan' => ['nullable', 'string', 'max:100'],

@@ -145,6 +145,20 @@ class AttendanceCaptureService
         if (! $this->access->studentsForSchedule($session->schedule)->whereKey($student->id)->exists()) {
             return $this->failure($request, $session, $method, 'student_not_in_rombel', 'Siswa bukan anggota rombel jadwal.', $input, $student);
         }
+        $todayStr = $session->attendance_date?->format('Y-m-d') ?? now()->toDateString();
+        $permission = \App\Models\StudentAttendancePermission::query()
+            ->where('student_id', $student->id)
+            ->whereIn('status', ['approved', 'submitted', 'pending'])
+            ->whereDate('start_date', '<=', $todayStr)
+            ->whereDate('end_date', '>=', $todayStr)
+            ->latest()
+            ->first();
+        if ($permission) {
+            $typeLabel = ucfirst((string) ($permission->type ?? 'Izin'));
+            $permStatusLabel = $permission->status === 'approved' ? 'Disetujui' : 'Menunggu Verifikasi';
+
+            return $this->failure($request, $session, $method, 'parent_permission_exists', "{$student->nama_lengkap} berstatus {$typeLabel} ({$permStatusLabel} dari orang tua).", $input, $student);
+        }
         if ($method === 'face_recognition' && (float) ($input['confidence_score'] ?? 0) < (float) config('attendance.face_confidence_threshold', 85)) {
             return $this->failure($request, $session, $method, 'low_confidence', 'Confidence rendah; perlu verifikasi guru.', $input, $student);
         }
@@ -166,7 +180,9 @@ class AttendanceCaptureService
             $hasReviewedStatus = $attendance && ! in_array($attendance->status_hadir, ['belum_diverifikasi', 'belum_diisi', null, ''], true);
             if ($attendance && ($hasReviewedStatus || $attendance->recorded_at || AttendanceScanLog::where('lesson_attendance_id', $lockedSession->id)
                 ->where('student_id', $student->id)->where('result_status', 'success')->exists())) {
-                return $this->failure($request, $session, $method, 'duplicate_scan', 'Siswa sudah tercatat.', $input, $student);
+                $statusLabel = ucfirst((string) ($attendance->status_hadir ?: 'Hadir'));
+
+                return $this->failure($request, $session, $method, 'duplicate_scan', "Siswa sudah tercatat ({$statusLabel}).", $input, $student);
             }
             $scannedAt = isset($input['scanned_at']) ? now()->parse($input['scanned_at']) : now();
             $start = now()->parse($lockedSession->attendance_date->format('Y-m-d').' '.$lockedSession->schedule->time_start);
@@ -254,6 +270,18 @@ class AttendanceCaptureService
         }
         if ($session->session_expires_at?->isPast()) {
             throw ValidationException::withMessages(['session' => 'Sesi presensi sudah kedaluwarsa.']);
+        }
+        $schedule = $session->schedule;
+        if ($schedule) {
+            $now = now();
+            $dateStr = $session->attendance_date?->format('Y-m-d') ?? $now->toDateString();
+            if ($dateStr !== $now->toDateString() || (int) $schedule->day_of_week !== (int) $now->dayOfWeekIso) {
+                throw ValidationException::withMessages(['session' => 'Sesi presensi bukan untuk jadwal hari ini.']);
+            }
+            $endStr = strlen((string) $schedule->time_end) === 5 ? $schedule->time_end.':00' : (string) ($schedule->time_end ?: '17:00:00');
+            if ($now->gt(\Carbon\Carbon::parse($dateStr.' '.$endStr))) {
+                throw ValidationException::withMessages(['session' => 'Jam mata pelajaran sudah berakhir. Presensi QR tidak dapat diproses lagi.']);
+            }
         }
     }
 }

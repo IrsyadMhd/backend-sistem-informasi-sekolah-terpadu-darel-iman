@@ -20,7 +20,7 @@ class MutabaahPortalService
     {
         $parent = ParentModel::where('user_id', $user->id)->first();
         if ($parent) {
-            return $this->parentStudents($parent)->with(['educationUnit:id,name', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name'])
+            return $this->parentStudents($parent)->with(['educationUnit:id,name,level,program_type', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name'])
                 ->orderBy('full_name')->get()->map(fn (Student $student) => [
                     'id' => $student->id, 'name' => $student->full_name, 'nis' => $student->nis,
                     'photo' => data_get($student->metadata, 'photo'), 'unit' => $student->educationUnit?->name,
@@ -32,7 +32,7 @@ class MutabaahPortalService
 
         // Fallback untuk Kepala Sekolah / Admin / Teacher / Musyrif / TU: tampilkan santri aktif berdasar scope unit
         $accessScope = app(\App\Services\AccessScopeService::class);
-        $query = Student::with(['educationUnit:id,name', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name'])
+        $query = Student::with(['educationUnit:id,name,level,program_type', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name'])
             ->where(function ($q) {
                 $q->where('is_active', true)->orWhereNull('is_active');
             });
@@ -81,7 +81,7 @@ class MutabaahPortalService
 
         // 1. Jika pengguna adalah Siswa: hanya boleh mengakses data dirinya sendiri
         if ($hasRolesTable && $user->hasRole(['Siswa', 'siswa', 'student'])) {
-            $student = Student::with(['educationUnit:id,name', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name'])
+            $student = Student::with(['educationUnit:id,name,level,program_type', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name'])
                 ->where('user_id', $user->id)
                 ->first();
 
@@ -95,7 +95,7 @@ class MutabaahPortalService
         // 2. Jika pengguna adalah Orang Tua / Wali Murid: hanya boleh mengakses anak yang terdaftar
         $parent = ParentModel::where('user_id', $user->id)->first();
         if ($parent) {
-            return $this->parentStudents($parent)->with(['educationUnit:id,name', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name'])->findOrFail($studentId);
+            return $this->parentStudents($parent)->with(['educationUnit:id,name,level,program_type', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name'])->findOrFail($studentId);
         }
 
         if ($hasRolesTable && $user->hasRole(['Orang Tua', 'orang_tua', 'orang-tua', 'Orangtua', 'Wali Murid', 'parent'])) {
@@ -103,7 +103,7 @@ class MutabaahPortalService
         }
 
         // 3. Fallback untuk Pegawai / Guru / Musyrif / TU / Admin: cari santri dan pastikan unit-scoping
-        $student = Student::with(['educationUnit:id,name', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name'])->findOrFail($studentId);
+        $student = Student::with(['educationUnit:id,name,level,program_type', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name'])->findOrFail($studentId);
         $accessScope = app(\App\Services\AccessScopeService::class);
         if (! $accessScope->hasGlobalScope($user)) {
             $accessScope->assertEducationUnitAccess($user, (string) $student->unit_id);
@@ -114,13 +114,18 @@ class MutabaahPortalService
 
     public function ownStudent(User $user): Student
     {
-        return Student::with(['educationUnit:id,name', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name'])->where('user_id', $user->id)->firstOrFail();
+        return Student::with(['educationUnit:id,name,level,program_type', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name'])->where('user_id', $user->id)->firstOrFail();
     }
 
     public function overview(Student $student, array $filters): array
     {
         $date = Carbon::parse($filters['date'] ?? now())->toDateString();
-        $header = $this->visibleHeaders($student->id)->where('h.activity_date', $date)->first();
+        $header = $this->visibleHeaders($student->id)
+            ->where('h.activity_date', $date)
+            ->orderByRaw("CASE WHEN h.status IN ('parent_signed', 'finalized', 'parent_reviewed', 'follow_up') THEN 0 ELSE 1 END ASC")
+            ->orderByRaw('(COALESCE(h.good_count, 0) + COALESCE(h.less_count, 0) + COALESCE(h.not_done_count, 0)) DESC')
+            ->orderByDesc('h.updated_at')
+            ->first();
         $details = $header ? DB::table('mutabaah_daily_details as d')
             ->join('mutabaah_template_items as ti', 'ti.id', '=', 'd.template_item_id')
             ->join('mutabaah_agenda_items as a', 'a.id', '=', 'd.agenda_item_id')
@@ -210,7 +215,12 @@ class MutabaahPortalService
                         'created_at' => now(),
                         'updated_at' => now(),
                     ]);
-                    $header = $this->visibleHeaders($student->id)->where('h.activity_date', $date)->first();
+                    $header = $this->visibleHeaders($student->id)
+            ->where('h.activity_date', $date)
+            ->orderByRaw("CASE WHEN h.status IN ('parent_signed', 'finalized', 'parent_reviewed', 'follow_up') THEN 0 ELSE 1 END ASC")
+            ->orderByRaw('(COALESCE(h.good_count, 0) + COALESCE(h.less_count, 0) + COALESCE(h.not_done_count, 0)) DESC')
+            ->orderByDesc('h.updated_at')
+            ->first();
                 }
 
                 if ($header) {
@@ -249,9 +259,15 @@ class MutabaahPortalService
                     });
 
                     $templateItems = $template->items()->with('agendaItem')->where('is_active', true)->get();
-                    $detailRows = $templateItems->map(function ($tItem) use ($header, $validUserId, $rulesInit, $isBoardingInit, $programTypeInit) {
+                    $isFullHomeInit = (bool) (app(CalendarOperationalResolverService::class)->resolveForUnitAndDate(
+                        $date,
+                        $student->educationUnit,
+                        $programTypeInit,
+                        $student
+                    )['is_full_home'] ?? false);
+                    $detailRows = $templateItems->map(function ($tItem) use ($header, $validUserId, $rulesInit, $isBoardingInit, $programTypeInit, $isFullHomeInit) {
                         $rule = $rulesInit->get($tItem->agenda_item_id);
-                        $isHomeItem = $programTypeInit === 'fullday' && ($rule ? in_array($rule->input_source, ['parent', 'either']) : false);
+                        $isHomeItem = $isFullHomeInit || ($programTypeInit === 'fullday' && ($rule ? in_array($rule->input_source, ['parent', 'either']) : false));
 
                         return [
                             'id' => (string) \Illuminate\Support\Str::uuid(),
@@ -273,6 +289,59 @@ class MutabaahPortalService
                         $detailRows,
                         ['daily_header_id', 'template_item_id'],
                         ['agenda_item_id', 'status_value', 'input_source', 'input_location', 'verification_status', 'input_by', 'input_at', 'updated_at']
+                    );
+
+                    $details = DB::table('mutabaah_daily_details as d')
+                        ->join('mutabaah_template_items as ti', 'ti.id', '=', 'd.template_item_id')
+                        ->join('mutabaah_agenda_items as a', 'a.id', '=', 'd.agenda_item_id')
+                        ->join('mutabaah_categories as c', 'c.id', '=', 'a.category_id')
+                        ->where('d.daily_header_id', $header->id)->orderBy('ti.sort_order')
+                        ->get([
+                            'd.id', 'd.agenda_item_id', 'd.status_value', 'd.numeric_value', 'd.text_value', 'd.notes',
+                            'd.input_source', 'd.input_location', 'd.verification_status',
+                            'a.code as agenda_code', 'a.name', 'a.input_type',
+                            'c.name as category', 'c.code as category_code', 'c.id as category_id',
+                            'c.icon as category_icon', 'c.color as category_color',
+                        ]);
+                }
+            }
+        } elseif ($header && ($header->status === 'draft') && $date >= now('Asia/Jakarta')->toDateString()) {
+            $activeTemplate = \App\Models\MutabaahTemplate::where('education_unit_id', $student->unit_id)
+                ->where('is_active', true)
+                ->first()
+                ?? \App\Models\MutabaahTemplate::find($header->template_id);
+
+            if ($activeTemplate) {
+                $existingAgendaIds = $details->pluck('agenda_item_id')->all();
+                $missingTemplateItems = $activeTemplate->items()
+                    ->where('is_active', true)
+                    ->whereNotIn('agenda_item_id', $existingAgendaIds)
+                    ->get();
+
+                if ($missingTemplateItems->isNotEmpty()) {
+                    $validUserId = $student->user_id
+                        ?? $student->parent?->user_id
+                        ?? \App\Models\User::value('id');
+                    $nowTs = now();
+                    $appendRows = $missingTemplateItems->map(fn ($tItem) => [
+                        'id' => (string) \Illuminate\Support\Str::uuid(),
+                        'daily_header_id' => $header->id,
+                        'template_item_id' => $tItem->id,
+                        'agenda_item_id' => $tItem->agenda_item_id,
+                        'status_value' => null,
+                        'input_source' => 'system',
+                        'input_location' => 'home',
+                        'verification_status' => 'pending',
+                        'input_by' => $validUserId,
+                        'input_at' => $nowTs,
+                        'created_at' => $nowTs,
+                        'updated_at' => $nowTs,
+                    ])->all();
+
+                    DB::table('mutabaah_daily_details')->upsert(
+                        $appendRows,
+                        ['daily_header_id', 'template_item_id'],
+                        ['agenda_item_id', 'updated_at']
                     );
 
                     $details = DB::table('mutabaah_daily_details as d')
@@ -313,6 +382,13 @@ class MutabaahPortalService
         }
         $programType = $progSetting?->program_type ?? ($unitProgram !== '' ? $unitProgram : 'fullday');
         $isBoarding = $programType === 'boarding';
+        $calendarContext = app(CalendarOperationalResolverService::class)->resolveForUnitAndDate(
+            $date,
+            $student->educationUnit,
+            $programType,
+            $student
+        );
+        $isFullHomeDay = (bool) ($calendarContext['is_full_home'] ?? false);
 
         // Ambil aturan mutabaah_input_rules sesuai program (dicache 1 jam untuk performa instan)
         $rules = \Illuminate\Support\Facades\Cache::remember("mutabaah_input_rules_{$programType}", 3600, function () use ($programType) {
@@ -323,12 +399,12 @@ class MutabaahPortalService
                 ->keyBy('agenda_item_id');
         });
 
-        $enrichedDetails = $details->map(function ($d) use ($programType, $isBoarding, $rules, $header) {
+        $enrichedDetails = $details->map(function ($d) use ($programType, $isBoarding, $rules, $header, $isFullHomeDay) {
             $rule = $rules->get($d->agenda_item_id);
-            $isHome = $programType === 'fullday' && (
+            $isHome = $isFullHomeDay || ($programType === 'fullday' && (
                 ($rule ? in_array($rule->input_source, ['parent', 'either']) : false) ||
                 $d->input_location === 'home'
-            );
+            ));
 
             // Status riil amalan dari basis data PostgreSQL
             $realStatus = $d->status_value ?: null;
@@ -341,8 +417,8 @@ class MutabaahPortalService
                 'input_source' => $inputSource,
                 'is_parent_filled' => $isParentFilled,
                 'is_staff_filled' => $isStaffFilled,
-                'scope' => $isBoarding ? 'boarding' : ($isHome ? 'home' : 'school'),
-                'responsible_role' => $isBoarding ? 'musyrif' : ($isHome ? 'parent' : 'teacher'),
+                'scope' => $isFullHomeDay ? 'home' : ($isBoarding ? 'boarding' : ($isHome ? 'home' : 'school')),
+                'responsible_role' => $isFullHomeDay ? 'parent' : ($isBoarding ? 'musyrif' : ($isHome ? 'parent' : 'teacher')),
                 'requires_verification' => (bool) ($rule?->requires_verification ?? false),
                 'can_parent_edit' => $isHome && (! $header || in_array($header->status, ['draft', 'parent_reviewed', 'open'])),
             ]);
@@ -379,12 +455,14 @@ class MutabaahPortalService
             'program' => $programType,
             'academic_year' => $activeSemester?->academicYear?->name ?? null,
             'semester_name' => $semesterName,
-            'care_location' => $isBoarding ? 'boarding' : 'home',
+            'care_location' => $isFullHomeDay ? 'home' : ($isBoarding ? 'boarding' : 'home'),
+            'calendar_context' => $calendarContext,
             'today' => $header ? [
                 'id' => $header->id, 'status' => $header->status, 'score' => $header->score,
                 'total_items' => $header->total_items,
                 'program' => $programType,
-                'care_location' => $isBoarding ? 'boarding' : 'home',
+                'care_location' => $isFullHomeDay ? 'home' : ($isBoarding ? 'boarding' : 'home'),
+                'calendar_context' => $calendarContext,
                 'good_count' => $todayGoodCount,
                 'less_count' => $todayLessCount,
                 'not_done_count' => $todayNotDoneCount,
@@ -433,7 +511,10 @@ class MutabaahPortalService
         return DB::transaction(function () use ($user, $headerId, $data, $request) {
             $header = MutabaahDailyHeader::lockForUpdate()->findOrFail($headerId);
             $this->parentStudent($user, $header->student_id);
-            abort_unless(in_array($header->status->value, ['finalized', 'parent_reviewed', 'parent_signed', 'follow_up'], true), 409, 'Data belum difinalisasi pembimbing.');
+            abort_unless(in_array($header->status->value, ['draft', 'finalized', 'parent_reviewed', 'parent_signed', 'follow_up'], true), 409, 'Status lembar mutabaah tidak valid untuk diparaf.');
+            $hasFilledItems = ($header->good_count + $header->less_count + $header->not_done_count) > 0
+                || $header->details()->whereNotNull('status_value')->exists();
+            abort_unless($hasFilledItems, 422, 'Isi minimal satu amalan terlebih dahulu sebelum memberi paraf.');
             $pinHash = data_get($user->metadata, 'pin_hash');
             if ($pinHash) {
                 abort_unless(! empty($data['pin']) && Hash::check($data['pin'], $pinHash), 422, 'PIN akun tidak valid.');
@@ -444,7 +525,10 @@ class MutabaahPortalService
                     'signed_at' => now(), 'ip_address' => $request->ip(),
                     'device_info' => ['user_agent' => $request->userAgent(), 'platform' => $data['device_info']['platform'] ?? null, 'app' => $data['device_info']['app'] ?? 'web']]
             );
-            $header->update(['status' => $data['signature_status'] === 'approved' ? 'parent_signed' : 'follow_up', 'updated_by' => $user->id]);
+            $nextStatus = $data['signature_status'] !== 'approved'
+                ? 'follow_up'
+                : ($header->finalized_at !== null ? 'parent_signed' : 'parent_reviewed');
+            $header->update(['status' => $nextStatus, 'updated_by' => $user->id]);
 
             return $signature->fresh();
         });
@@ -467,74 +551,121 @@ class MutabaahPortalService
 
     private function periodSummary(string $studentId, Carbon $from, Carbon $to): array
     {
-        $cacheKey = "mutabaah_period_{$studentId}_{$from->toDateString()}_{$to->toDateString()}";
+        $totalDays = (int) ($from->diffInDays($to) + 1);
+        $row = $this->visibleHeaders($studentId)->whereBetween('h.activity_date', [$from->toDateString(), $to->toDateString()])
+            ->selectRaw('
+                ROUND(AVG(CASE WHEN h.score IS NOT NULL AND (COALESCE(h.good_count, 0) + COALESCE(h.less_count, 0) + COALESCE(h.not_done_count, 0) > 0) THEN h.score END), 2) as score,
+                COUNT(*) as recorded_days,
+                COUNT(CASE WHEN h.score IS NOT NULL AND (COALESCE(h.good_count, 0) + COALESCE(h.less_count, 0) + COALESCE(h.not_done_count, 0) > 0) THEN 1 END) as filled_days,
+                SUM(COALESCE(h.good_count, 0)) as good,
+                SUM(COALESCE(h.less_count, 0)) as less,
+                SUM(COALESCE(h.not_done_count, 0)) as not_done,
+                SUM(COALESCE(h.na_count, 0)) as na
+            ')->first();
 
-        return \Illuminate\Support\Facades\Cache::remember($cacheKey, 60, function () use ($studentId, $from, $to) {
-            $totalDays = (int) ($from->diffInDays($to) + 1);
-            $row = $this->visibleHeaders($studentId)->whereBetween('h.activity_date', [$from->toDateString(), $to->toDateString()])
-                ->selectRaw('
-                    ROUND(AVG(h.score), 2) as score,
-                    COUNT(*) as recorded_days,
-                    COUNT(CASE WHEN h.score IS NOT NULL AND (COALESCE(h.good_count, 0) + COALESCE(h.less_count, 0) + COALESCE(h.not_done_count, 0) > 0) THEN 1 END) as filled_days,
-                    SUM(COALESCE(h.good_count, 0)) as good,
-                    SUM(COALESCE(h.less_count, 0)) as less,
-                    SUM(COALESCE(h.not_done_count, 0)) as not_done,
-                    SUM(COALESCE(h.na_count, 0)) as na
-                ')->first();
+        $filledDays = (int) ($row->filled_days ?? 0);
+        $score = ($filledDays > 0 && $row->score !== null) ? (float) $row->score : null;
+        $completionRate = $totalDays > 0 ? round(($filledDays / $totalDays) * 100, 1) : 0;
 
-            $filledDays = (int) ($row->filled_days ?? 0);
-            $score = ($filledDays > 0 && $row->score !== null) ? (float) $row->score : null;
-            $completionRate = $totalDays > 0 ? round(($filledDays / $totalDays) * 100, 1) : 0;
+        $statusLabel = 'Belum Ada Evaluasi';
+        $statusDesc = 'Belum ada lembar mutaba\'ah yang diisi pada periode ini.';
 
-            $statusLabel = 'Belum Ada Evaluasi';
-            $statusDesc = 'Belum ada lembar mutaba\'ah yang diisi pada periode ini.';
+        if ($filledDays > 0 && $score !== null) {
+            // Skala representatif proporsional: Pekan (~3 hari), Bulan (~8 hari), Semester (~25 hari)
+            $minRepresentativeDays = max(3, min((int) round($totalDays * 0.25), 30));
+            $isRepresentative = $filledDays >= $minRepresentativeDays;
 
-            if ($filledDays > 0 && $score !== null) {
-                // Skala representatif proporsional: Pekan (~3 hari), Bulan (~8 hari), Semester (~25 hari)
-                $minRepresentativeDays = max(3, min((int) round($totalDays * 0.25), 30));
-                $isRepresentative = $filledDays >= $minRepresentativeDays;
-
-                if (! $isRepresentative) {
-                    $statusLabel = 'Evaluasi Sedang Berjalan';
-                    $statusDesc = "Baru {$filledDays} dari {$totalDays} hari terisi ({$completionRate}%). Capaian sementara: " . round($score) . '%.';
+            if (! $isRepresentative) {
+                $statusLabel = 'Evaluasi Sedang Berjalan';
+                $statusDesc = "Baru {$filledDays} dari {$totalDays} hari terisi ({$completionRate}%). Capaian sementara: " . round($score) . '%.';
+            } else {
+                if ($score >= 85) {
+                    $statusLabel = 'Pencapaian Sangat Baik';
+                    $statusDesc = "Ananda konsisten tertib menjalankan amalan ({$filledDays} dari {$totalDays} hari terisi, rata-rata " . round($score) . '%).';
+                } elseif ($score >= 70) {
+                    $statusLabel = 'Pencapaian Baik';
+                    $statusDesc = "Ananda rutin menjalankan amalan ({$filledDays} dari {$totalDays} hari terisi, rata-rata " . round($score) . '%).';
                 } else {
-                    if ($score >= 85) {
-                        $statusLabel = 'Pencapaian Sangat Baik';
-                        $statusDesc = "Ananda konsisten tertib menjalankan amalan ({$filledDays} dari {$totalDays} hari terisi, rata-rata " . round($score) . '%).';
-                    } elseif ($score >= 70) {
-                        $statusLabel = 'Pencapaian Baik';
-                        $statusDesc = "Ananda rutin menjalankan amalan ({$filledDays} dari {$totalDays} hari terisi, rata-rata " . round($score) . '%).';
-                    } else {
-                        $statusLabel = 'Perlu Pendampingan';
-                        $statusDesc = "Perlu pendampingan berkala ({$filledDays} dari {$totalDays} hari terisi, rata-rata " . round($score) . '%).';
-                    }
+                    $statusLabel = 'Perlu Pendampingan';
+                    $statusDesc = "Perlu pendampingan berkala ({$filledDays} dari {$totalDays} hari terisi, rata-rata " . round($score) . '%).';
                 }
             }
+        }
 
-            return [
-                'score' => $score !== null ? $score : 0,
-                'days' => $filledDays,
-                'filled_days' => $filledDays,
-                'total_days' => $totalDays,
-                'recorded_days' => (int) ($row->recorded_days ?? 0),
-                'completion_rate' => $completionRate,
-                'status_label' => $statusLabel,
-                'status_desc' => $statusDesc,
-                'good' => (int) ($row->good ?? 0),
-                'less' => (int) ($row->less ?? 0),
-                'not_done' => (int) ($row->not_done ?? 0),
-                'na' => (int) ($row->na ?? 0),
-                'from' => $from->toDateString(),
-                'until' => $to->toDateString(),
-            ];
-        });
+        return [
+            'score' => $score !== null ? $score : 0,
+            'days' => $filledDays,
+            'filled_days' => $filledDays,
+            'total_days' => $totalDays,
+            'recorded_days' => (int) ($row->recorded_days ?? 0),
+            'completion_rate' => $completionRate,
+            'status_label' => $statusLabel,
+            'status_desc' => $statusDesc,
+            'good' => (int) ($row->good ?? 0),
+            'less' => (int) ($row->less ?? 0),
+            'not_done' => (int) ($row->not_done ?? 0),
+            'na' => (int) ($row->na ?? 0),
+            'from' => $from->toDateString(),
+            'until' => $to->toDateString(),
+        ];
     }
 
-    public function buildWeeklyPdfData(Student $student, ?string $dateStr = null): array
-    {
+    public function buildWeeklyPdfData(
+        Student $student,
+        ?string $dateStr = null,
+        string $range = 'pekanan',
+        ?string $dateFrom = null,
+        ?string $dateTo = null,
+        string $scope = 'all'
+    ): array {
         $date = Carbon::parse($dateStr ?? now());
-        $startOfWeek = $date->copy()->startOfWeek();
-        $endOfWeek = $date->copy()->endOfWeek();
+        $range = in_array($range, ['harian', 'pekanan', 'bulanan', 'semester'], true) ? $range : 'pekanan';
+        $scope = in_array($scope, ['all', 'school', 'home'], true) ? $scope : 'all';
+
+        $maxRangeDays = match ($range) {
+            'harian' => 1,
+            'pekanan' => 7,
+            'bulanan' => 30,
+            'semester' => 183,
+        };
+
+        if ($dateFrom && $dateTo) {
+            $startOfWeek = Carbon::parse($dateFrom)->startOfDay();
+            $endOfWeek = Carbon::parse($dateTo)->endOfDay();
+            if ($endOfWeek->lt($startOfWeek)) {
+                [$startOfWeek, $endOfWeek] = [$endOfWeek->copy()->startOfDay(), $startOfWeek->copy()->endOfDay()];
+            }
+            if (($startOfWeek->diffInDays($endOfWeek) + 1) > $maxRangeDays) {
+                $endOfWeek = $startOfWeek->copy()->addDays($maxRangeDays - 1)->endOfDay();
+            }
+        } elseif ($range === 'harian') {
+            $startOfWeek = $date->copy()->startOfDay();
+            $endOfWeek = $date->copy()->endOfDay();
+        } elseif ($range === 'bulanan') {
+            $startOfWeek = $date->copy()->startOfMonth()->startOfDay();
+            $endOfWeek = $date->copy()->endOfMonth()->endOfDay();
+            if (($startOfWeek->diffInDays($endOfWeek) + 1) > $maxRangeDays) {
+                $endOfWeek = $startOfWeek->copy()->addDays($maxRangeDays - 1)->endOfDay();
+            }
+        } elseif ($range === 'semester') {
+            $activeSemester = \App\Models\Semester::where('is_active', true)->first()
+                ?? \App\Models\Semester::orderByDesc('start_date')->first();
+            if ($activeSemester && $activeSemester->start_date && $activeSemester->end_date) {
+                $startOfWeek = Carbon::parse($activeSemester->start_date)->startOfDay();
+                $endOfWeek = Carbon::parse($activeSemester->end_date)->endOfDay();
+                if (($startOfWeek->diffInDays($endOfWeek) + 1) > $maxRangeDays) {
+                    $endOfWeek = $startOfWeek->copy()->addDays($maxRangeDays - 1)->endOfDay();
+                }
+            } else {
+                $endOfWeek = $date->copy()->endOfDay();
+                $startOfWeek = $date->copy()->subMonths(6)->addDay()->startOfDay();
+            }
+        } else {
+            $startOfWeek = $date->copy()->startOfWeek()->startOfDay();
+            $endOfWeek = $date->copy()->endOfWeek()->endOfDay();
+        }
+
+        $totalRangeDays = max(1, (int) ($startOfWeek->copy()->startOfDay()->diffInDays($endOfWeek->copy()->startOfDay()) + 1));
 
         $student->loadMissing([
             'educationUnit',
@@ -572,50 +703,60 @@ class MutabaahPortalService
             ->get()
             ->keyBy(fn ($a) => Carbon::parse($a->attendance_date)->toDateString());
 
+        $programType = app(MutabaahAssessmentService::class)->resolveProgramType($student, $startOfWeek->toDateString()) ?? '';
         $daysIndo = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Ahad'];
         $weeklyAttendance = [];
-        for ($i = 0; $i < 7; $i++) {
+        for ($i = 0; $i < $totalRangeDays; $i++) {
             $cur = $startOfWeek->copy()->addDays($i);
             $curStr = $cur->toDateString();
             $att = $attendances->get($curStr);
 
-            $statusLabel = 'Hadir';
-            $statusClass = 'status-good';
+            $statusLabel = 'Belum Diisi';
+            $statusClass = 'status-na';
             $time = null;
-            $note = 'Tertib / Tepat Waktu';
+            $note = 'Belum ada catatan presensi';
 
             if ($att) {
                 $rawStatus = strtolower(trim((string) ($att->status ?? 'hadir')));
                 if (in_array($rawStatus, ['h', 'hadir', 'present'])) {
                     $statusLabel = 'Hadir';
                     $statusClass = 'status-good';
-                    $time = $att->check_in_time ? Carbon::parse($att->check_in_time)->format('H:i') . ' WIB' : '07:15 WIB';
+                    $time = $att->check_in_time ? Carbon::parse($att->check_in_time)->format('H:i') . ' WIB' : '-';
+                    $note = $att->notes ?: 'Hadir';
                 } elseif (in_array($rawStatus, ['t', 'terlambat', 'late'])) {
                     $statusLabel = 'Terlambat';
                     $statusClass = 'status-less';
-                    $time = $att->check_in_time ? Carbon::parse($att->check_in_time)->format('H:i') . ' WIB' : '07:35 WIB';
-                    $note = 'Terlambat Masuk';
+                    $time = $att->check_in_time ? Carbon::parse($att->check_in_time)->format('H:i') . ' WIB' : '-';
+                    $note = $att->notes ?: 'Terlambat Masuk';
                 } elseif (in_array($rawStatus, ['s', 'sakit', 'sick'])) {
                     $statusLabel = 'Sakit';
                     $statusClass = 'status-less';
-                    $note = 'Surat Dokter / Izin Sakit';
+                    $note = $att->notes ?: 'Izin Sakit';
                 } elseif (in_array($rawStatus, ['i', 'izin', 'permit'])) {
                     $statusLabel = 'Izin';
                     $statusClass = 'status-less';
-                    $note = 'Keperluan Keluarga';
+                    $note = $att->notes ?: 'Izin';
                 } else {
                     $statusLabel = 'Alpa';
                     $statusClass = 'status-not_done';
-                    $note = 'Tanpa Keterangan';
+                    $note = $att->notes ?: 'Tanpa Keterangan';
                 }
-            } elseif ($cur->isWeekend()) {
-                $statusLabel = 'Libur';
-                $statusClass = 'status-na';
-                $note = 'Libur Akhir Pekan';
+            } else {
+                $dayCtx = app(CalendarOperationalResolverService::class)->resolveForUnitAndDate(
+                    $curStr,
+                    $student->educationUnit,
+                    $programType,
+                    $student
+                );
+                if ($dayCtx['is_holiday']) {
+                    $statusLabel = 'Libur';
+                    $statusClass = 'status-na';
+                    $note = $dayCtx['reason'] ?: 'Libur Kalender Akademik';
+                }
             }
 
             $weeklyAttendance[] = [
-                'day_date' => $daysIndo[$i] . ', ' . $cur->translatedFormat('d M Y'),
+                'day_date' => $daysIndo[$cur->dayOfWeekIso - 1] . ', ' . $cur->translatedFormat('d M Y'),
                 'status_label' => $statusLabel,
                 'status_class' => $statusClass,
                 'time' => $time,
@@ -633,7 +774,7 @@ class MutabaahPortalService
         $weeklyWorship = [];
         $supervisorNotes = null;
 
-        for ($i = 0; $i < 7; $i++) {
+        for ($i = 0; $i < $totalRangeDays; $i++) {
             $cur = $startOfWeek->copy()->addDays($i);
             $curStr = $cur->toDateString();
             $h = $headers->get($curStr);
@@ -642,19 +783,23 @@ class MutabaahPortalService
                 $supervisorNotes = $h->supervisor_notes;
             }
 
-            $prayerValues = ['subuh' => 'good', 'zuhur' => 'good', 'ashar' => 'good', 'maghrib' => 'good', 'isya' => 'good'];
+            $prayerValues = ['subuh' => null, 'zuhur' => null, 'ashar' => null, 'maghrib' => null, 'isya' => null];
             $sunnahNotes = [];
 
             if ($h) {
                 foreach ($h->details as $d) {
                     $code = strtolower((string) ($d->agendaItem?->code ?? $d->agendaItem?->name ?? ''));
-                    $val = $d->status_value instanceof \BackedEnum ? $d->status_value->value : (string) $d->status_value;
+                    $val = $d->status_value instanceof \BackedEnum ? $d->status_value->value : ($d->status_value !== null ? (string) $d->status_value : null);
 
-                    if (str_contains($code, 'subuh')) $prayerValues['subuh'] = $val ?: 'good';
-                    elseif (str_contains($code, 'zuhur') || str_contains($code, 'dzuhur')) $prayerValues['zuhur'] = $val ?: 'good';
-                    elseif (str_contains($code, 'ashar')) $prayerValues['ashar'] = $val ?: 'good';
-                    elseif (str_contains($code, 'maghrib')) $prayerValues['maghrib'] = $val ?: 'good';
-                    elseif (str_contains($code, 'isya')) $prayerValues['isya'] = $val ?: 'good';
+                    if ($val === null || $val === '') {
+                        continue;
+                    }
+
+                    if (str_contains($code, 'subuh')) $prayerValues['subuh'] = $val;
+                    elseif (str_contains($code, 'zuhur') || str_contains($code, 'dzuhur')) $prayerValues['zuhur'] = $val;
+                    elseif (str_contains($code, 'ashar')) $prayerValues['ashar'] = $val;
+                    elseif (str_contains($code, 'maghrib')) $prayerValues['maghrib'] = $val;
+                    elseif (str_contains($code, 'isya')) $prayerValues['isya'] = $val;
                     elseif (str_contains($code, 'dhuha') && $val === 'good') $sunnahNotes[] = 'Dhuha';
                     elseif (str_contains($code, 'tahajud') && $val === 'good') $sunnahNotes[] = 'Tahajud';
                     elseif (str_contains($code, 'dzikir') && $val === 'good') $sunnahNotes[] = 'Dzikir';
@@ -666,11 +811,12 @@ class MutabaahPortalService
                 if ($val === 'good') return ['label' => 'Berjamaah', 'class' => 'status-good'];
                 if ($val === 'less') return ['label' => 'Munfarid', 'class' => 'status-less'];
                 if ($val === 'not_done') return ['label' => 'Tidak', 'class' => 'status-not_done'];
-                return ['label' => 'Udzur', 'class' => 'status-na'];
+                if ($val === 'na') return ['label' => 'Udzur', 'class' => 'status-na'];
+                return ['label' => '—', 'class' => 'status-na'];
             };
 
             $weeklyWorship[] = [
-                'day_name' => $daysIndo[$i],
+                'day_name' => $daysIndo[$cur->dayOfWeekIso - 1],
                 'date_short' => $cur->format('d/m'),
                 'subuh_label' => $badgeMap($prayerValues['subuh'])['label'],
                 'subuh_class' => $badgeMap($prayerValues['subuh'])['class'],
@@ -682,22 +828,23 @@ class MutabaahPortalService
                 'maghrib_class' => $badgeMap($prayerValues['maghrib'])['class'],
                 'isya_label' => $badgeMap($prayerValues['isya'])['label'],
                 'isya_class' => $badgeMap($prayerValues['isya'])['class'],
-                'sunnah_summary' => !empty($sunnahNotes) ? implode(', ', array_slice($sunnahNotes, 0, 3)) : 'Rutinitas Baik',
+                'sunnah_summary' => !empty($sunnahNotes) ? implode(', ', array_slice($sunnahNotes, 0, 3)) : '—',
             ];
         }
 
         $tahfizhLog = \App\Models\TahfizhDailyLog::query()
             ->where('student_id', $student->id)
+            ->whereDate('record_date', '>=', $startOfWeek->toDateString())
             ->whereDate('record_date', '<=', $endOfWeek->toDateString())
             ->orderBy('record_date', 'desc')
             ->first();
 
         $tahfizhData = [
-            'last_surah' => $tahfizhLog?->hafalan_surah_name ?? $tahfizhLog?->surah ?? 'Surah Al-Mulk (Ayat 1-30)',
-            'last_date' => $tahfizhLog ? Carbon::parse($tahfizhLog->record_date)->translatedFormat('d F Y') : $endOfWeek->translatedFormat('d F Y'),
-            'total_lines' => ($tahfizhLog?->hafalan_baris ?: 15) . ' Baris',
-            'target_lines' => '15 Baris / Pekan',
-            'status' => $tahfizhLog?->keterangan ?? 'Mumtaz (Sangat Lancar)',
+            'last_surah' => $tahfizhLog?->hafalan_surah_name ?? $tahfizhLog?->surah ?? 'Belum ada setoran tercatat',
+            'last_date' => $tahfizhLog ? Carbon::parse($tahfizhLog->record_date)->translatedFormat('d F Y') : '—',
+            'total_lines' => $tahfizhLog?->hafalan_baris ? ($tahfizhLog->hafalan_baris . ' Baris') : '0 Baris',
+            'target_lines' => $tahfizhLog?->target_baris ? ($tahfizhLog->target_baris . ' Baris / Pekan') : '—',
+            'status' => $tahfizhLog?->keterangan ?? ($tahfizhLog ? 'Tercatat' : 'Belum Ada Data'),
         ];
 
         $parentSignature = MutabaahParentSignature::query()
@@ -705,11 +852,130 @@ class MutabaahPortalService
             ->latest('signed_at')
             ->first();
 
-        $periodText = $startOfWeek->translatedFormat('d F Y') . ' s.d. ' . $endOfWeek->translatedFormat('d F Y');
+        $latestSignableHeader = $headers
+            ->sortByDesc('activity_date')
+            ->first(fn ($h) => ($h->good_count + $h->less_count + $h->not_done_count) > 0 || $h->details->whereNotNull('status_value')->isNotEmpty());
+
+        $latestSignableSigned = $latestSignableHeader
+            ? MutabaahParentSignature::query()
+                ->where('daily_header_id', $latestSignableHeader->id)
+                ->where('signature_status', 'approved')
+                ->exists()
+            : false;
+
+        $periodText = $range === 'harian'
+            ? $startOfWeek->translatedFormat('l, d F Y')
+            : ($range === 'bulanan'
+                ? $startOfWeek->translatedFormat('F Y') . ' (' . $startOfWeek->translatedFormat('d M') . ' – ' . $endOfWeek->translatedFormat('d M Y') . ')'
+                : $startOfWeek->translatedFormat('d F Y') . ' s.d. ' . $endOfWeek->translatedFormat('d F Y'));
         $docNumber = 'MUT/' . $startOfWeek->format('Y/m') . '/' . substr($student->id, 0, 8);
 
+        // Bangun rincian per butir amalan (100% dinamis dari template aktif & details DB)
+        $template = app(MutabaahDailyService::class)->resolveStudentTemplate($student, $endOfWeek->toDateString());
+        $unitProgram = strtolower((string) ($unit?->program_type ?? ''));
+        $isBoardingUnit = $unitProgram === 'boarding'
+            || \Illuminate\Support\Str::contains(strtoupper(($unit?->name ?? '') . ' ' . ($unit?->code ?? '') . ' ' . ($unit?->level ?? '')), ['PONPES', 'MAHAD', 'PESANTREN']);
+        $programType = $isBoardingUnit ? 'boarding' : 'fullday';
+        $rules = DB::table('mutabaah_input_rules')
+            ->where('program_type', $programType)
+            ->where('is_active', true)
+            ->get()
+            ->keyBy('agenda_item_id');
+
+        $periodCalendarCtx = app(CalendarOperationalResolverService::class)->resolveForUnitAndDate(
+            $endOfWeek->toDateString(),
+            $unit,
+            $programType,
+            $student
+        );
+        $isPeriodFullHome = (bool) ($periodCalendarCtx['is_full_home'] ?? false);
+
+        $itemMap = [];
+        if ($template) {
+            foreach ($template->items->where('is_active', true)->sortBy('sort_order') as $ti) {
+                $rule = $rules->get($ti->agenda_item_id);
+                $isHome = $isPeriodFullHome || ($programType === 'fullday' && ($rule?->input_source === 'parent' || $rule?->location === 'home'));
+                $itemScope = $isHome ? 'home' : ($isBoardingUnit ? 'boarding' : 'school');
+
+                $itemMap[(string) $ti->agenda_item_id] = [
+                    'agenda_item_id' => $ti->agenda_item_id,
+                    'name' => $ti->agendaItem?->name ?? '-',
+                    'category' => $ti->agendaItem?->category?->name ?? "Mutaba'ah Yaumiyyah",
+                    'scope' => $itemScope,
+                    'good_count' => 0,
+                    'less_count' => 0,
+                    'not_done_count' => 0,
+                    'na_count' => 0,
+                    'total_filled' => 0,
+                    'percentage' => 0,
+                    'latest_status' => null,
+                ];
+            }
+        }
+
+        foreach ($headers->sortBy('activity_date') as $hdr) {
+            foreach ($hdr->details as $det) {
+                $agId = (string) $det->agenda_item_id;
+                if (! isset($itemMap[$agId])) {
+                    $itemScope = $det->input_location === 'home' ? 'home' : ($isBoardingUnit ? 'boarding' : 'school');
+                    $itemMap[$agId] = [
+                        'agenda_item_id' => $det->agenda_item_id,
+                        'name' => $det->agendaItem?->name ?? '-',
+                        'category' => $det->agendaItem?->category?->name ?? "Mutaba'ah Yaumiyyah",
+                        'scope' => $itemScope,
+                        'good_count' => 0,
+                        'less_count' => 0,
+                        'not_done_count' => 0,
+                        'na_count' => 0,
+                        'total_filled' => 0,
+                        'percentage' => 0,
+                        'latest_status' => null,
+                    ];
+                }
+                $val = $det->status_value instanceof \BackedEnum ? $det->status_value->value : ($det->status_value !== null ? (string) $det->status_value : null);
+                if ($val === 'good') $itemMap[$agId]['good_count']++;
+                elseif ($val === 'less') $itemMap[$agId]['less_count']++;
+                elseif ($val === 'not_done') $itemMap[$agId]['not_done_count']++;
+                elseif ($val === 'na') $itemMap[$agId]['na_count']++;
+                if ($val !== null && $val !== '' && $val !== 'na') {
+                    $itemMap[$agId]['total_filled']++;
+                    $itemMap[$agId]['latest_status'] = $val;
+                }
+            }
+        }
+
+        $periodTotalDays = max(1, (int) ($startOfWeek->copy()->startOfDay()->diffInDays($endOfWeek->copy()->startOfDay()) + 1));
+        $itemBreakdown = collect(array_values($itemMap))
+            ->filter(function ($row) use ($scope) {
+                if ($scope === 'home') return $row['scope'] === 'home';
+                if ($scope === 'school') return $row['scope'] !== 'home';
+                return true;
+            })
+            ->map(function ($row) use ($periodTotalDays) {
+                $targetDays = max(1, $periodTotalDays - (int) ($row['na_count'] ?? 0));
+                $row['target_days'] = $targetDays;
+                $row['percentage'] = $row['total_filled'] > 0
+                    ? (int) round(($row['good_count'] / $targetDays) * 100)
+                    : 0;
+                return $row;
+            })
+            ->values()
+            ->all();
+
+        $docTitleMap = [
+            'harian' => "LAPORAN HARIAN MUTABA'AH SANTRI",
+            'pekanan' => "LAPORAN PERKEMBANGAN & MUTABA'AH PEKANAN",
+            'bulanan' => "LAPORAN BULANAN MUTABA'AH SANTRI",
+            'semester' => "LAPORAN SEMESTER MUTABA'AH SANTRI",
+        ];
+
         return [
-            'doc_title' => 'LAPORAN PERKEMBANGAN & MUTABA\'AH PEKANAN',
+            'doc_title' => $docTitleMap[$range] ?? "LAPORAN PERKEMBANGAN & MUTABA'AH PEKANAN",
+            'range' => $range,
+            'date_from' => $startOfWeek->toDateString(),
+            'date_to' => $endOfWeek->toDateString(),
+            'scope' => $scope,
+            'item_breakdown' => $itemBreakdown,
             'foundation_name' => $foundationName,
             'unit_name' => $unitName,
             'unit_motto' => $unitMotto,
@@ -735,6 +1001,8 @@ class MutabaahPortalService
             'tahfizh_data' => $tahfizhData,
             'supervisor_notes' => $supervisorNotes,
             'parent_signature' => $parentSignature,
+            'latest_signable_header_id' => $latestSignableHeader?->id,
+            'latest_signable_header_signed' => $latestSignableSigned,
         ];
     }
 }

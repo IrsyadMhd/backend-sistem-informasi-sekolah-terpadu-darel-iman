@@ -12,6 +12,21 @@ class Employee extends Model
 {
     use HasFactory, HasPersonPhoto, HasUuids, SoftDeletes;
 
+    protected static function booted(): void
+    {
+        static::created(function (Employee $employee): void {
+            $status = strtolower(trim((string) ($employee->status ?? '')));
+            if ($status !== '' && ! in_array($status, ['aktif', 'active'], true)) {
+                return;
+            }
+            try {
+                app(\App\Services\EmployeeQrCredentialService::class)->issue($employee);
+            } catch (\Throwable) {
+                // Jangan menggagalkan pembuatan pegawai jika app.key atau tabel belum siap
+            }
+        });
+    }
+
     protected $table = 'employees';
 
     protected $appends = ['photo_url', 'avatar_url', 'status_perkawinan', 'pendidikan_terakhir'];

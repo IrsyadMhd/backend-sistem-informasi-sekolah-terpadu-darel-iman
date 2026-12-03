@@ -166,18 +166,32 @@ class TeacherMonitoringService
         $sessions = LessonAttendanceSession::query()
             ->whereIn('schedule_id', $scheduleIds)
             ->whereBetween('attendance_date', [$startDate->toDateString(), $endDate->toDateString()])
-            ->with('teachingAttendance')
+            ->with(['teachingAttendance', 'substituteEmployee.user'])
             ->get();
 
         if ($period === 'harian') {
             $attendancesBySchedule = $attendances->keyBy('schedule_id');
             $sessionsBySchedule = $sessions->keyBy('schedule_id');
+            $empIds = $schedules->pluck('employee_id')->filter()->unique()->values();
+            $gateMap = ($empIds->isNotEmpty() && \Illuminate\Support\Facades\Schema::hasTable('attendances'))
+                ? \App\Models\Attendance::whereIn('employee_id', $empIds)
+                    ->whereDate('attendance_date', $targetDate->toDateString())
+                    ->whereIn('status', ['hadir', 'Hadir', 'terlambat', 'Terlambat', 'tepat_waktu'])
+                    ->pluck('employee_id')
+                    ->flip()
+                : collect();
+            $kbmLiveService = app(KbmLiveStatusService::class);
+            $isTodayRef = $targetDate->toDateString() === $now->toDateString();
+            $timeNow = $isTodayRef ? $now->format('H:i:s') : '23:59:59';
 
-            $rows = $schedules->map(function (ClassSchedule $schedule) use ($attendancesBySchedule, $sessionsBySchedule, $now, $threshold): array {
+            $rows = $schedules->map(function (ClassSchedule $schedule) use ($attendancesBySchedule, $sessionsBySchedule, $gateMap, $now, $threshold, $targetDate, $timeNow, $isTodayRef, $kbmLiveService): array {
                 $employee = $schedule->employee;
                 $user = $employee?->user;
                 $attendance = $attendancesBySchedule->get($schedule->id);
                 $session = $sessionsBySchedule->get($schedule->id) ?: $attendance?->session;
+                $gateCheckedIn = $schedule->employee_id ? $gateMap->has($schedule->employee_id) : false;
+                $kbmEval = $kbmLiveService->evaluateScheduleStatus($schedule, $attendance, $session, $gateCheckedIn, $targetDate, $timeNow, $isTodayRef);
+
                 $lastDeviceSeen = $user?->latestDevice?->last_active_at ? Carbon::parse($user->latestDevice->last_active_at) : null;
                 $lastLogin = $user?->latestLoginEvent?->created_at ? Carbon::parse($user->latestLoginEvent->created_at) : null;
                 $lastActivity = collect([$lastDeviceSeen, $attendance?->check_in_at, $session?->session_started_at, $session?->session_closed_at, $lastLogin])
@@ -210,9 +224,17 @@ class TeacherMonitoringService
                     'attendance_status' => $attendance?->status ?: 'belum_presensi',
                     'attendance_at' => $attendance?->check_in_at?->toIso8601String(),
                     'teaching_status' => $session?->teaching_session_status ?: 'belum_presensi',
+                    'kbm_status' => $kbmEval['kbm_status'],
+                    'live_status' => $kbmEval['status'],
+                    'is_late_no_show' => $kbmEval['is_late_no_show'],
+                    'gate_checked_in' => $kbmEval['gate_checked_in'],
+                    'elapsed_minutes' => $kbmEval['elapsed_minutes'],
+                    'late_minutes' => $kbmEval['late_minutes'],
+                    'substitute_teacher_name' => $kbmEval['substitute_teacher_name'],
+                    'substitute_reason' => $kbmEval['substitute_reason'],
                     'session_started_at' => $session?->session_started_at?->toIso8601String(),
                     'session_completed_at' => $session?->session_closed_at?->toIso8601String(),
-                    'student_attendance_status' => 'Belum tersedia (Step 05)',
+                    'student_attendance_status' => $session ? 'Tercatat' : 'Belum ada sesi',
                 ];
             })->values();
 
@@ -221,6 +243,9 @@ class TeacherMonitoringService
                 'checked_in' => $rows->whereNotIn('attendance_status', ['belum_presensi'])->count(),
                 'not_checked_in' => $rows->where('attendance_status', 'belum_presensi')->count(),
                 'late' => $rows->where('attendance_status', 'terlambat')->count(),
+                'late_no_show' => $rows->where('is_late_no_show', true)->count(),
+                'substituted' => $rows->where('kbm_status', 'substituted')->count(),
+                'missed' => $rows->where('live_status', 'missed')->count(),
                 'active' => $rows->where('teaching_status', 'active')->count(),
                 'completed' => $rows->where('teaching_status', 'completed')->count(),
             ];

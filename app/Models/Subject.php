@@ -288,6 +288,15 @@ class Subject extends Model
             }
         });
 
+        if (array_key_exists('allowed_unit_ids', $filters)) {
+            $allowedIds = is_array($filters['allowed_unit_ids']) ? array_values(array_filter($filters['allowed_unit_ids'])) : [];
+            if (empty($allowedIds)) {
+                $query->whereRaw('1 = 0');
+            } else {
+                $query->whereIn('unit_pendidikan_id', $allowedIds);
+            }
+        }
+
         $query->when($filters['kurikulum_id'] ?? null, function ($q, $kurId) {
             if ($kurId !== '' && $kurId !== 'semua') {
                 $q->where('kurikulum_id', $kurId);

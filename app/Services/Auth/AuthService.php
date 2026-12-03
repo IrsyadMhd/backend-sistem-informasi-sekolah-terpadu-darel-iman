@@ -7,6 +7,7 @@ use App\Models\LoginEvent;
 use App\Models\QrCredential;
 use App\Models\User;
 use Illuminate\Support\Facades\Hash;
+use Laravel\Sanctum\PersonalAccessToken;
 use Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException;
 
 class AuthService
@@ -100,7 +101,7 @@ class AuthService
     }
 
     /**
-     * Portal 2 Alternative: Scan QR ID Card Pegawai.
+     * Portal 2 & 3 Alternative: Scan QR ID Card Pegawai / Kartu Siswa resmi.
      */
     public function loginEmployeeQr(string $qrToken, string $deviceName = 'mobile-app', ?string $ipAddress = null): array
     {
@@ -112,13 +113,38 @@ class AuthService
                 $q->where('token_hash', $tokenHash)
                     ->orWhere('token_hash', $rawToken);
             })
-            ->where('card_type', 'employee_card')
+            ->whereIn('card_type', ['employee_card', 'student_card'])
             ->active()
             ->first();
 
         if (! $qrCredential) {
             $this->logLoginEvent(null, 'employee', 'QR_SCAN', 'qr_code', 'failed', AuthLoginException::IDENTIFIER_NOT_FOUND, $ipAddress);
-            throw new UnauthorizedHttpException('Bearer', 'Kredensial tidak valid.');
+            throw new UnauthorizedHttpException(
+                'Bearer',
+                'QR Code tidak terdaftar sebagai kredensial login aktif. Pastikan QR berasal dari ID Card Pegawai atau Kartu Siswa resmi.'
+            );
+        }
+
+        if ($qrCredential->card_type === 'student_card') {
+            $student = $qrCredential->student;
+            $user = $qrCredential->user ?? ($student?->user_id ? User::query()->find($student->user_id) : null);
+
+            if (! $student || ! $user || ! $this->hasStudentRole($user)) {
+                $this->logLoginEvent($user, 'student', 'QR_SCAN', 'qr_code', 'failed', AuthLoginException::ACCOUNT_NOT_LINKED, $ipAddress);
+                throw new UnauthorizedHttpException('Bearer', 'Akun siswa pada QR Code ini belum terhubung atau tidak valid.');
+            }
+
+            if (! $user->is_active || ! $student->is_active) {
+                $this->logLoginEvent($user, 'student', 'QR_SCAN', 'qr_code', 'failed', AuthLoginException::ACCOUNT_INACTIVE, $ipAddress);
+                throw new UnauthorizedHttpException('Bearer', 'Akun siswa pada QR Code ini sedang tidak aktif.');
+            }
+
+            $qrCredential->update(['last_used_at' => now()]);
+
+            $token = $user->createToken($deviceName)->plainTextToken;
+            $loginEvent = $this->logLoginEvent($user, 'student', 'QR_SCAN', 'qr_code', 'success', null, $ipAddress);
+
+            return $this->authResult($user, $token, $loginEvent, 'student');
         }
 
         $employee = $qrCredential->employee;
@@ -126,12 +152,12 @@ class AuthService
 
         if (! $employee || ! $user || ! $this->hasStaffRole($user)) {
             $this->logLoginEvent($user, 'employee', 'QR_SCAN', 'qr_code', 'failed', AuthLoginException::ACCOUNT_NOT_LINKED, $ipAddress);
-            throw new UnauthorizedHttpException('Bearer', 'Kredensial tidak valid.');
+            throw new UnauthorizedHttpException('Bearer', 'Akun pegawai pada QR Code ini belum terhubung atau tidak valid.');
         }
 
         if (! $user->is_active || ! $this->isEmployeeActive($employee)) {
             $this->logLoginEvent($user, 'employee', 'QR_SCAN', 'qr_code', 'failed', AuthLoginException::ACCOUNT_INACTIVE, $ipAddress);
-            throw new UnauthorizedHttpException('Bearer', 'Kredensial tidak valid.');
+            throw new UnauthorizedHttpException('Bearer', 'Akun pegawai pada QR Code ini sedang tidak aktif.');
         }
 
         $qrCredential->update(['last_used_at' => now()]);
@@ -140,6 +166,49 @@ class AuthService
         $loginEvent = $this->logLoginEvent($user, 'employee', 'QR_SCAN', 'qr_code', 'success', null, $ipAddress);
 
         return $this->authResult($user, $token, $loginEvent, 'employee');
+    }
+
+    /**
+     * Terbitkan token khusus biometrik perangkat yang tidak ikut terhapus saat logout sesi biasa.
+     */
+    public function issueBiometricToken(User $user): string
+    {
+        $user->tokens()->where('name', 'sims-mobile-biometric')->delete();
+
+        return $user->createToken('sims-mobile-biometric', ['biometric-login'])->plainTextToken;
+    }
+
+    /**
+     * Login menggunakan token biometrik perangkat dan menerbitkan sesi Sanctum baru.
+     */
+    public function loginBiometric(string $biometricToken, string $deviceName = 'sims-mobile', ?string $ipAddress = null): array
+    {
+        $rawToken = trim($biometricToken);
+        $accessToken = $rawToken !== '' ? PersonalAccessToken::findToken($rawToken) : null;
+
+        if (
+            ! $accessToken
+            || $accessToken->name !== 'sims-mobile-biometric'
+            || ($accessToken->expires_at && $accessToken->expires_at->isPast())
+        ) {
+            $this->logLoginEvent(null, 'biometric', 'BIOMETRIC', 'biometric', 'failed', AuthLoginException::IDENTIFIER_NOT_FOUND, $ipAddress);
+            throw new UnauthorizedHttpException('Bearer', 'Sesi biometrik tidak valid atau telah kedaluwarsa. Silakan login ulang dengan kata sandi.');
+        }
+
+        $user = $accessToken->tokenable;
+        if (! $user instanceof User || ! $user->is_active) {
+            $this->logLoginEvent($user instanceof User ? $user : null, 'biometric', 'BIOMETRIC', 'biometric', 'failed', AuthLoginException::ACCOUNT_INACTIVE, $ipAddress);
+            throw new UnauthorizedHttpException('Bearer', 'Akun tidak aktif atau tidak ditemukan.');
+        }
+
+        $accessToken->forceFill(['last_used_at' => now()])->save();
+
+        $portalInfo = $this->portalResolver->resolve($user);
+        $portal = $portalInfo['default_portal'] ?? 'employee';
+        $token = $user->createToken($deviceName)->plainTextToken;
+        $loginEvent = $this->logLoginEvent($user, $portal, $user->email ?? (string) $user->id, 'biometric', 'success', null, $ipAddress);
+
+        return $this->authResult($user, $token, $loginEvent, $portal);
     }
 
     /**

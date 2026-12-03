@@ -105,6 +105,7 @@ class DisciplineManagementController extends Controller
         }
 
         $validated = $request->validate([
+            'type' => 'nullable|in:violation,achievement',
             'cluster' => 'required|in:peraturan_umum,kelas_halaqoh,asrama,masjid',
             'pasal_number' => 'nullable|string|max:50',
             'rule_name' => 'nullable|string|max:255',
@@ -119,18 +120,18 @@ class DisciplineManagementController extends Controller
             'is_active' => 'nullable|boolean',
         ]);
 
-        $validated['type'] = 'violation';
+        $validated['type'] = $validated['type'] ?? 'violation';
         $category = DisciplineCategory::create($validated);
 
         return response()->json([
             'success' => true,
-            'message' => 'Kategori pelanggaran tata tertib berhasil ditambahkan.',
+            'message' => 'Kategori ' . ($validated['type'] === 'achievement' ? 'prestasi / kebaikan' : 'pelanggaran tata tertib') . ' berhasil ditambahkan.',
             'data' => $category,
         ], 201);
     }
 
     /**
-     * Update Master Kategori Pelanggaran (Super Admin / Admin)
+     * Update Master Kategori Pelanggaran & Prestasi (Super Admin / Admin)
      */
     public function updateCategory(Request $request, string $id): JsonResponse
     {
@@ -144,6 +145,7 @@ class DisciplineManagementController extends Controller
         $category = DisciplineCategory::findOrFail($id);
 
         $validated = $request->validate([
+            'type' => 'sometimes|required|in:violation,achievement',
             'cluster' => 'sometimes|required|in:peraturan_umum,kelas_halaqoh,asrama,masjid',
             'pasal_number' => 'nullable|string|max:50',
             'rule_name' => 'nullable|string|max:255',
@@ -162,7 +164,7 @@ class DisciplineManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Kategori pelanggaran tata tertib berhasil diperbarui.',
+            'message' => 'Kategori ' . ($category->type === 'achievement' ? 'prestasi / kebaikan' : 'pelanggaran tata tertib') . ' berhasil diperbarui.',
             'data' => $category,
         ]);
     }
@@ -414,6 +416,19 @@ class DisciplineManagementController extends Controller
                 ->first();
 
             DB::commit();
+
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $student->id,
+                title: "Catatan Kedisiplinan: {$category->name}",
+                body: "Tercatat {$points} poin ({$category->level}). Total poin berjalan: {$cumulativePoints}. " . ($validated['description'] ?? ''),
+                channel: 'discipline',
+                metadata: [
+                    'type' => 'student_discipline',
+                    'transaction_id' => (string) $transaction->id,
+                    'points' => $points,
+                    'cumulative_points' => $cumulativePoints,
+                ]
+            );
 
             return response()->json([
                 'success' => true,
@@ -1189,17 +1204,30 @@ class DisciplineManagementController extends Controller
         $macroComplianceRate = $totalStudents > 0 ? round(($cleanStudents / $totalStudents) * 100, 1) : 100;
 
         // Peringkat Kepatuhan Unit (Top to Bottom)
-        $unitRanking = EducationUnit::all()->map(function ($u) {
-            $stCount = Student::where('unit_id', $u->id)->count();
-            $violationCount = StudentPointTransaction::whereHas('student', fn ($sq) => $sq->where('unit_id', $u->id))->count();
+        $studentCountsByUnit = Student::selectRaw('unit_id, COUNT(*) as total')
+            ->groupBy('unit_id')
+            ->pluck('total', 'unit_id');
+        $violationCountsByUnit = StudentPointTransaction::join('students', 'student_point_transactions.student_id', '=', 'students.id')
+            ->selectRaw('students.unit_id, COUNT(*) as total')
+            ->groupBy('students.unit_id')
+            ->pluck('total', 'students.unit_id');
+        $severeCountsByUnit = StudentPointTransaction::join('students', 'student_point_transactions.student_id', '=', 'students.id')
+            ->join('discipline_categories', 'student_point_transactions.category_id', '=', 'discipline_categories.id')
+            ->where('discipline_categories.level', 'berat')
+            ->selectRaw('students.unit_id, COUNT(*) as total')
+            ->groupBy('students.unit_id')
+            ->pluck('total', 'students.unit_id');
+
+        $unitRanking = EducationUnit::all()->map(function ($u) use ($studentCountsByUnit, $violationCountsByUnit, $severeCountsByUnit) {
+            $stCount = (int) ($studentCountsByUnit[$u->id] ?? 0);
+            $violationCount = (int) ($violationCountsByUnit[$u->id] ?? 0);
             $cleanCount = max(0, $stCount - $violationCount);
             return [
                 'id' => $u->id,
                 'name' => $u->name,
                 'total_students' => $stCount,
                 'compliance_rate' => $stCount > 0 ? round(($cleanCount / $stCount) * 100, 1) : 100,
-                'severe_cases_count' => StudentPointTransaction::whereHas('student', fn ($sq) => $sq->where('unit_id', $u->id))
-                    ->whereHas('category', fn ($cq) => $cq->where('level', 'berat'))->count(),
+                'severe_cases_count' => (int) ($severeCountsByUnit[$u->id] ?? 0),
             ];
         })->sortByDesc('compliance_rate')->values();
 

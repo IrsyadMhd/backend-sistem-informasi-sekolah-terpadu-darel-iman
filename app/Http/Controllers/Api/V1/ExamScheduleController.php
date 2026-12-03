@@ -161,11 +161,28 @@ class ExamScheduleController extends Controller
 
         $validated['created_by'] = Auth::id();
         $exam = ExamSchedule::create($validated);
+        $exam->load(['examCategory', 'subject', 'kelas', 'invigilator']);
+
+        if ($exam->kelas_id) {
+            $subjectName = $exam->subject?->name ?? $exam->subject?->nama_mapel ?? 'Mata Pelajaran';
+            $categoryName = $exam->examCategory?->name ?? 'Ujian';
+            $dateStr = $exam->exam_date ? \Carbon\Carbon::parse($exam->exam_date)->format('d M Y') : '-';
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForClass(
+                kelasId: (string) $exam->kelas_id,
+                title: "Jadwal {$categoryName}: {$subjectName}",
+                body: "Ujian {$subjectName} dijadwalkan pada {$dateStr} ({$exam->start_time} - {$exam->end_time}).",
+                channel: 'exam_schedule',
+                metadata: [
+                    'type' => 'exam_schedule',
+                    'exam_id' => (string) $exam->id,
+                ]
+            );
+        }
 
         return response()->json([
             'status' => 'success',
             'message' => 'Jadwal ujian berhasil ditambahkan.',
-            'data' => $exam->load(['examCategory', 'subject', 'kelas', 'invigilator']),
+            'data' => $exam,
         ], 201);
     }
 

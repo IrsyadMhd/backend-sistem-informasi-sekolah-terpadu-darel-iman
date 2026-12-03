@@ -532,6 +532,9 @@ class EducationUnitController extends Controller
         if (isset($validated['radius_meter'])) {
             $metadata['radius_meter'] = $validated['radius_meter'];
         }
+        if (array_key_exists('cbt_enabled', $validated) && $validated['cbt_enabled'] !== null) {
+            $metadata['cbt_enabled'] = (bool) $validated['cbt_enabled'];
+        }
 
         $payload = [
             'code' => $code,

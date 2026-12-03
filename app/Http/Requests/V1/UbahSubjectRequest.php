@@ -89,6 +89,15 @@ class UbahSubjectRequest extends FormRequest
             $current = $subjectId ? Subject::withTrashed()->find($subjectId) : null;
             $unitId = $this->input('unit_pendidikan_id', $current?->unit_pendidikan_id);
             $kurikulumId = $this->input('kurikulum_id', $current?->kurikulum_id);
+            $user = $this->user();
+            $accessScope = app(\App\Services\AccessScopeService::class);
+
+            if ($user && $unitId && ! $accessScope->hasGlobalScope($user)) {
+                $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+                if (! in_array((string) $unitId, $allowedUnitIds, true)) {
+                    $validator->errors()->add('unit_pendidikan_id', 'Unit pendidikan tidak berada dalam cakupan akun Anda.');
+                }
+            }
 
             if ($unitId && $kurikulumId && ! MasterKurikulum::query()
                 ->whereKey($kurikulumId)

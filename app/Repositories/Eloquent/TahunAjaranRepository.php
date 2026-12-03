@@ -3,9 +3,12 @@
 namespace App\Repositories\Eloquent;
 
 use App\Models\AcademicYear;
+use App\Models\Semester;
 use App\Repositories\Contracts\TahunAjaranRepositoryInterface;
+use App\Services\AcademicPeriodService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\DB;
 
 class TahunAjaranRepository implements TahunAjaranRepositoryInterface
 {
@@ -99,18 +102,22 @@ class TahunAjaranRepository implements TahunAjaranRepositoryInterface
 
     public function setAktif(string|int $id): ?AcademicYear
     {
-        $item = $this->findById($id);
-        if (! $item) {
-            return null;
-        }
+        return DB::transaction(function () use ($id) {
+            $item = AcademicYear::withTrashed()->whereKey($id)->lockForUpdate()->first();
+            if (! $item) {
+                return null;
+            }
 
-        // Nonaktifkan semua tahun ajaran lain
-        AcademicYear::where('id', '!=', $id)->update(['is_active' => false]);
+            // Nonaktifkan semua tahun ajaran lain beserta semester di dalamnya secara atomik
+            AcademicYear::where('id', '!=', $id)->update(['is_active' => false]);
+            Semester::where('academic_year_id', '!=', $id)->where('is_active', true)->update(['is_active' => false]);
 
-        // Aktifkan item terpilih
-        $item->update(['is_active' => true]);
+            // Aktifkan item terpilih
+            $item->update(['is_active' => true]);
+            AcademicPeriodService::clearCache();
 
-        return $item->fresh();
+            return $item->fresh();
+        });
     }
 
     public function getStats(): array

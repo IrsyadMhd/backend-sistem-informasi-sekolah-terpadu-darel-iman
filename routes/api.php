@@ -16,6 +16,7 @@ use App\Http\Controllers\Api\V1\AttendanceWorkflowController;
 use App\Http\Controllers\Api\V1\BusinessOptionController;
 use App\Http\Controllers\Api\V1\CodeGeneratorController;
 use App\Http\Controllers\Api\V1\CapaianPembelajaranController;
+use App\Http\Controllers\Api\V1\CentralCalendarController;
 use App\Http\Controllers\Api\V1\ClassController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\DashboardPemantauanController;
@@ -74,6 +75,7 @@ use App\Http\Controllers\Api\V1\MusyrifModuleController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\ProfileController;
 use App\Http\Controllers\Api\V1\ScheduleController;
+use App\Http\Controllers\Api\V1\SemesterController;
 use App\Http\Controllers\Api\V1\ExamScheduleController;
 use App\Http\Controllers\Api\V1\ModaTransportasiController;
 use App\Http\Controllers\Api\V1\SiteSettingController;
@@ -96,6 +98,10 @@ use App\Http\Controllers\Api\V1\KurasiSoalController;
 use App\Http\Controllers\Api\V1\MunaqasyahTahfizhController;
 use App\Http\Controllers\Api\V1\PelatihanGuruController;
 use App\Http\Controllers\Api\V1\WilayahController;
+use App\Http\Controllers\Api\V1\StudentWalletPortalController;
+use App\Http\Controllers\Api\V1\SipdeiWalletWebhookController;
+use App\Http\Controllers\Api\V1\KoperasiWalletApiController;
+use App\Http\Controllers\Api\V1\WalletGovernanceController;
 use App\Http\Controllers\Api\V1\WorshipAttendanceController;
 use Illuminate\Support\Facades\Route;
 
@@ -173,10 +179,12 @@ Route::prefix('auth')->group(function () {
     Route::post('/login/admin', [AuthController::class, 'loginAdmin'])->middleware('throttle:10,1');
     Route::post('/login/employee', [AuthController::class, 'loginEmployee'])->middleware('throttle:10,1');
     Route::post('/login/employee-qr', [AuthController::class, 'loginEmployeeQr'])->middleware('throttle:10,1');
+    Route::post('/login/biometric', [AuthController::class, 'loginBiometric'])->middleware('throttle:10,1');
     Route::post('/login/parent-student', [AuthController::class, 'loginParentStudent'])->middleware('throttle:10,1');
 
     Route::middleware('auth:sanctum')->group(function () {
         Route::post('/logout', [AuthController::class, 'logout']);
+        Route::post('/biometric/token', [AuthController::class, 'issueBiometricToken']);
         Route::get('/profile', [AuthController::class, 'profile']);
         Route::get('/me', [AuthController::class, 'profile']);
         Route::post('/impersonate', [AuthController::class, 'impersonate']);
@@ -264,6 +272,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/children', [MutabaahPortalController::class, 'children']);
         Route::post('/{dailyHeaderId}/signature', [MutabaahPortalController::class, 'signature'])->whereUuid('dailyHeaderId')->middleware('child.portal.gate');
         Route::get('/{studentId}/history', [MutabaahPortalController::class, 'parentHistory'])->whereUuid('studentId')->middleware('child.portal.gate');
+        Route::get('/{studentId}/report-preview', [MutabaahPortalController::class, 'reportPreview'])->whereUuid('studentId')->middleware('child.portal.gate');
         Route::get('/{studentId}/weekly-pdf', [MutabaahPortalController::class, 'exportWeeklyPdf'])->whereUuid('studentId')->middleware('child.portal.gate');
         Route::get('/{studentId}', [MutabaahPortalController::class, 'parentOverview'])->whereUuid('studentId')->middleware('child.portal.gate');
     });
@@ -286,6 +295,11 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/daily/finalize-bulk', [MutabaahDailyController::class, 'finalizeBulk']);
         Route::post('/daily/verify-home', [MutabaahDailyController::class, 'verifyHome']);
         Route::post('/daily/reopen', [MutabaahDailyController::class, 'reopen']);
+        Route::get('/daily/student-sheet/{studentId}', [MutabaahDailyController::class, 'studentSheet'])->whereUuid('studentId');
+        Route::post('/daily/save-student-sheet', [MutabaahDailyController::class, 'saveStudentSheet']);
+        Route::get('/daily/class-sheet', [MutabaahDailyController::class, 'classSheet']);
+        Route::post('/daily/save-class-sheet', [MutabaahDailyController::class, 'saveClassSheet']);
+        Route::post('/daily/quick-add-agenda', [MutabaahDailyController::class, 'quickAddAgenda']);
         Route::get('/daily/{studentId}', [MutabaahDailyController::class, 'show'])->whereUuid('studentId');
 
         // Compatibility alias for the existing dashboard client. Keep this
@@ -715,6 +729,24 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::apiResource('tahun-ajaran', TahunAjaranController::class)->only(['destroy'])
             ->middleware('permission:master.delete|sistem.master_data');
 
+        // Master Semester (Ganjil / Genap)
+        Route::get('/semester/dropdown', [SemesterController::class, 'dropdown'])
+            ->middleware('permission:master.view|sistem.master_data|academic.view');
+        Route::get('/semester/stats', [SemesterController::class, 'stats'])
+            ->middleware('permission:master.view|sistem.master_data|academic.view');
+        Route::post('/semester/{id}/set-aktif', [SemesterController::class, 'setAktif'])
+            ->middleware('permission:master.update|sistem.master_data|academic.manage');
+        Route::post('/semester/{id}/restore', [SemesterController::class, 'restore'])
+            ->middleware('permission:master.update|sistem.master_data|academic.manage');
+        Route::apiResource('semester', SemesterController::class)->only(['index', 'show'])
+            ->middleware('permission:master.view|sistem.master_data|academic.view');
+        Route::apiResource('semester', SemesterController::class)->only(['store'])
+            ->middleware('permission:master.create|sistem.master_data|academic.manage');
+        Route::apiResource('semester', SemesterController::class)->only(['update'])
+            ->middleware('permission:master.update|sistem.master_data|academic.manage');
+        Route::apiResource('semester', SemesterController::class)->only(['destroy'])
+            ->middleware('permission:master.delete|sistem.master_data|academic.manage');
+
         // Master Moda Transportasi
         Route::get('/moda-transportasi/dropdown', [ModaTransportasiController::class, 'dropdown']);
         Route::match(['post', 'patch'], '/moda-transportasi/{id}/toggle-status', [ModaTransportasiController::class, 'toggleStatus'])
@@ -760,6 +792,12 @@ Route::middleware('auth:sanctum')->group(function () {
             ->middleware('permission:academic.curriculum.create|academic.curriculum.update|sistem.master_data');
         Route::post('/kurikulum/{id}/restore', [MasterKurikulumController::class, 'restore'])
             ->middleware('permission:academic.curriculum.update|sistem.master_data');
+        Route::post('/kurikulum/{id}/submit-approval', [MasterKurikulumController::class, 'submitApproval'])
+            ->middleware('permission:academic.curriculum.update|academic.curriculum.create|sistem.master_data');
+        Route::post('/kurikulum/{id}/approve', [MasterKurikulumController::class, 'approve'])
+            ->middleware('permission:academic.curriculum.update|sistem.master_data');
+        Route::post('/kurikulum/{id}/new-version', [MasterKurikulumController::class, 'createNewVersion'])
+            ->middleware('permission:academic.curriculum.create|academic.curriculum.update|sistem.master_data');
         Route::apiResource('kurikulum', MasterKurikulumController::class)->only(['index', 'show'])
             ->middleware('permission:academic.curriculum.view|master.view|sistem.master_data');
         Route::apiResource('kurikulum', MasterKurikulumController::class)->only(['store'])
@@ -883,6 +921,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/corrections/{correction}/review', [AttendanceWorkflowController::class, 'reviewCorrection']);
         Route::post('/corrections/{correction}/cancel', [AttendanceWorkflowController::class, 'cancelCorrection']);
         Route::get('/report', [AttendanceWorkflowController::class, 'report']);
+        Route::get('/kbm-live-status', [AttendanceWorkflowController::class, 'kbmLiveStatus']);
+        Route::post('/schedules/{schedule}/assign-substitute', [AttendanceWorkflowController::class, 'assignSubstitute']);
         Route::post('/sessions/{session}/start-session', [AttendanceCaptureController::class, 'start']);
         Route::post('/sessions/{session}/close-session', [AttendanceCaptureController::class, 'close']);
         Route::post('/sessions/{session}/manual-check', [AttendanceCaptureController::class, 'manual']);
@@ -991,6 +1031,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/notifications/unread-count', [NotificationController::class, 'unreadCount']);
     Route::post('/notifications/mark-all-read', [NotificationController::class, 'markAllRead']);
     Route::post('/notifications/{id}/read', [NotificationController::class, 'markAsRead']);
+    Route::post('/notifications/push-token', [NotificationController::class, 'registerPushToken']);
+    Route::delete('/notifications/push-token', [NotificationController::class, 'unregisterPushToken']);
+    Route::get('/notifications/ntfy-subscription', [NotificationController::class, 'ntfySubscription']);
 
     // Foundation Notification Endpoints
     Route::get('/foundation/notifications', [NotificationController::class, 'index']);
@@ -1286,6 +1329,8 @@ Route::middleware('auth:sanctum')->group(function () {
                 ->middleware('permission:teacher.dashboard.view|tu.dashboard.view|dashboard.tata_usaha');
             Route::get('/classes', [TeacherPortalController::class, 'classes'])
                 ->middleware('permission:teacher.schedule.view|teacher.attendance.view|teacher.tahfizh.view|teacher.mutabaah.view|teacher.student_note.view|student.view|academic.class.view|tu.dashboard.view|dashboard.tata_usaha');
+            Route::get('/subjects', [TeacherPortalController::class, 'subjects'])
+                ->middleware('permission:teacher.schedule.view|teacher.material.view|teacher.material.create|pembelajaran.materi|academic.schedule.view|tu.dashboard.view|dashboard.tata_usaha');
             Route::get('/students', [TeacherPortalController::class, 'students'])
                 ->middleware('permission:teacher.schedule.view|teacher.attendance.view|teacher.tahfizh.view|teacher.mutabaah.view|teacher.student_note.view|student.view|academic.student.view|tu.dashboard.view|dashboard.tata_usaha|kesiswaan.data_lengkap_siswa|kesiswaan.kelas_rombel|dashboard.pemantauan.lihat|kehadiran.siswa.monitoring');
             Route::get('/attendance', [TeacherPortalController::class, 'attendance'])
@@ -1400,6 +1445,7 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('/grades', [StudentParentPortalController::class, 'grades'])->middleware('child.portal.gate');
             Route::get('/tahfizh', [StudentParentPortalController::class, 'tahfizh'])->middleware('child.portal.gate');
             Route::post('/tahfizh/murajaah', [StudentParentPortalController::class, 'submitMurajaah'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent|Siswa|siswa|student', 'child.portal.gate']);
+            Route::post('/tahfizh/{id}/sign', [StudentParentPortalController::class, 'signTahfizh'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent', 'child.portal.gate']);
             Route::get('/mutabaah', [StudentParentPortalController::class, 'mutabaah'])->middleware('child.portal.gate');
             Route::post('/mutabaah', [StudentParentPortalController::class, 'saveMutabaahStudent'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent', 'child.portal.gate']);
             Route::get('/mutabaah/weekly-pdf', [MutabaahPortalController::class, 'exportPortalWeeklyPdf'])->middleware('child.portal.gate');
@@ -1419,6 +1465,17 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('/bills', [StudentParentPortalController::class, 'bills']);
             Route::post('/bills/pay-va', [StudentParentPortalController::class, 'createVaPayment']);
             Route::post('/bills/simulate-pay-confirm', [StudentParentPortalController::class, 'confirmSimulatedVaPayment']);
+
+            // Student Shopping Wallet / Saldo Belanja Routes (/api/portal/wallet/*)
+            Route::middleware('child.portal.gate')->group(function () {
+                Route::get('/wallet/summary', [StudentWalletPortalController::class, 'summary']);
+                Route::get('/wallet/transactions', [StudentWalletPortalController::class, 'transactions']);
+                Route::post('/wallet/topup', [StudentWalletPortalController::class, 'createTopup']);
+                Route::get('/wallet/topup/{topupId}/status', [StudentWalletPortalController::class, 'checkTopupStatus']);
+                Route::post('/wallet/topup/{topupId}/simulate-webhook', [StudentWalletPortalController::class, 'simulateWebhookSuccess']);
+                Route::get('/wallet/limit-requests', [StudentWalletPortalController::class, 'limitRequests']);
+                Route::post('/wallet/limit-requests', [StudentWalletPortalController::class, 'requestLimit']);
+            });
             Route::get('/reports', [StudentParentPortalController::class, 'reports'])->middleware('child.portal.gate');
             Route::get('/reports/{id}/download', [StudentParentPortalController::class, 'downloadReport'])->middleware('child.portal.gate');
 
@@ -1525,6 +1582,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
             // Perizinan & Absensi Kepulangan Santri Asrama (Boarding Pass)
             Route::get('/permits', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'index']);
+            Route::get('/permits/pic-options', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'picOptions']);
             Route::post('/permits', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'store']);
             Route::post('/permits/batch-schedule', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'batchSchedule']);
             Route::post('/permits/emergency-exit', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'emergencyExit']);
@@ -1616,5 +1674,77 @@ Route::prefix('simulation')->middleware('auth:sanctum')->group(function () {
     Route::get('/clock', [\App\Http\Controllers\Api\V1\SimulationClockController::class, 'status']);
     Route::post('/clock/control', [\App\Http\Controllers\Api\V1\SimulationClockController::class, 'control'])
         ->middleware('role:Super Admin|Admin|Operator|Kepala Sekolah|Tata Usaha');
+});
+
+// ==========================================
+// CENTRAL ACADEMIC CALENDAR API (FASE 2.2)
+// ==========================================
+Route::prefix('academic-calendar')->middleware('auth:sanctum')->group(function () {
+    // Periods
+    Route::get('/periods', [CentralCalendarController::class, 'indexPeriods'])
+        ->middleware('permission:academic.calendar.view|academic.calendar.manage|academic.calendar.approve|academic.view|academic.manage|pembelajaran.kalender_pendidikan|sistem.master_data|foundation.dashboard.view|portal.view');
+    Route::get('/periods/{id}', [CentralCalendarController::class, 'showPeriod'])
+        ->middleware('permission:academic.calendar.view|academic.calendar.manage|academic.calendar.approve|academic.view|academic.manage|pembelajaran.kalender_pendidikan|sistem.master_data|foundation.dashboard.view|portal.view');
+    Route::post('/periods', [CentralCalendarController::class, 'storePeriod'])
+        ->middleware('permission:academic.calendar.manage|academic.manage|sistem.master_data');
+    Route::put('/periods/{id}', [CentralCalendarController::class, 'updatePeriod'])
+        ->middleware('permission:academic.calendar.manage|academic.manage|sistem.master_data');
+    Route::post('/periods/{id}/submit', [CentralCalendarController::class, 'submitPeriod'])
+        ->middleware('permission:academic.calendar.manage|academic.manage|sistem.master_data');
+    Route::post('/periods/{id}/approve', [CentralCalendarController::class, 'approvePeriod'])
+        ->middleware('permission:academic.calendar.approve');
+    Route::post('/periods/{id}/reject', [CentralCalendarController::class, 'rejectPeriod'])
+        ->middleware('permission:academic.calendar.approve');
+    Route::delete('/periods/{id}', [CentralCalendarController::class, 'archivePeriod'])
+        ->middleware('permission:academic.calendar.manage|academic.manage|sistem.master_data');
+
+    // Events
+    Route::get('/events', [CentralCalendarController::class, 'indexEvents'])
+        ->middleware('permission:academic.calendar.view|academic.calendar.manage|academic.calendar.approve|academic.view|academic.manage|pembelajaran.kalender_pendidikan|sistem.master_data|foundation.dashboard.view|portal.view');
+    Route::get('/events/{id}', [CentralCalendarController::class, 'showEvent'])
+        ->middleware('permission:academic.calendar.view|academic.calendar.manage|academic.calendar.approve|academic.view|academic.manage|pembelajaran.kalender_pendidikan|sistem.master_data|foundation.dashboard.view|portal.view');
+    Route::post('/events', [CentralCalendarController::class, 'storeEvent'])
+        ->middleware('permission:academic.calendar.manage|academic.manage|sistem.master_data|pembelajaran.kalender_pendidikan');
+    Route::put('/events/{id}', [CentralCalendarController::class, 'updateEvent'])
+        ->middleware('permission:academic.calendar.manage|academic.manage|sistem.master_data|pembelajaran.kalender_pendidikan');
+    Route::post('/events/{id}/submit', [CentralCalendarController::class, 'submitEvent'])
+        ->middleware('permission:academic.calendar.manage|academic.manage|sistem.master_data|pembelajaran.kalender_pendidikan');
+    Route::post('/events/{id}/approve', [CentralCalendarController::class, 'approveEvent'])
+        ->middleware('permission:academic.calendar.approve');
+    Route::post('/events/{id}/reject', [CentralCalendarController::class, 'rejectEvent'])
+        ->middleware('permission:academic.calendar.approve');
+    Route::delete('/events/{id}', [CentralCalendarController::class, 'archiveEvent'])
+        ->middleware('permission:academic.calendar.manage|academic.manage|sistem.master_data|pembelajaran.kalender_pendidikan');
+
+    // Audit Logs (Read-Only)
+    Route::get('/audit-logs', [CentralCalendarController::class, 'indexAuditLogs'])
+        ->middleware('permission:academic.calendar.view|academic.calendar.manage|academic.calendar.approve|academic.manage|sistem.master_data|audit.view');
+});
+
+// SIPDEI Saldo Belanja Webhook (HMAC-SHA256 verified)
+Route::post('/webhooks/sipdei/saldo-belanja', [SipdeiWalletWebhookController::class, 'handle']);
+
+// Koperasi Dar el-Iman External POS API (X-Koperasi-Key or Admin/TU Sanctum)
+Route::prefix('koperasi')->group(function () {
+    Route::post('/lookup-student', [KoperasiWalletApiController::class, 'lookup']);
+    Route::post('/charge', [KoperasiWalletApiController::class, 'charge']);
+    Route::post('/void', [KoperasiWalletApiController::class, 'void']);
+    Route::get('/transactions', [KoperasiWalletApiController::class, 'transactions']);
+});
+
+// Wallet Governance (Kepala Sekolah, Tata Usaha, Wali Kelas, Guru, Operator, Yayasan, Admin)
+Route::prefix('wallet-governance')
+    ->middleware([
+        'auth:sanctum',
+        'role:Super Admin|super_admin|Admin|admin|Yayasan|yayasan|Kepala Sekolah|kepala_sekolah|Tata Usaha|tata_usaha|Operator|operator|Wali Kelas|wali_kelas|Guru|guru',
+    ])
+    ->group(function () {
+    Route::get('/unit-settings', [WalletGovernanceController::class, 'unitSettings']);
+    Route::put('/unit-settings/{unitId}', [WalletGovernanceController::class, 'updateUnitSetting']);
+    Route::get('/students', [WalletGovernanceController::class, 'students']);
+    Route::put('/students/{studentId}/limit', [WalletGovernanceController::class, 'updateStudentLimit']);
+    Route::get('/limit-requests', [WalletGovernanceController::class, 'limitRequests']);
+    Route::post('/limit-requests/{requestId}/review', [WalletGovernanceController::class, 'reviewLimitRequest']);
+    Route::get('/transactions', [WalletGovernanceController::class, 'transactions']);
 });
 

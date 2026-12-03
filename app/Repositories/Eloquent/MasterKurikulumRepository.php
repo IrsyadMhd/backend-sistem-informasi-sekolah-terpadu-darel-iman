@@ -11,7 +11,16 @@ class MasterKurikulumRepository implements MasterKurikulumRepositoryInterface
 {
     public function getFiltered(array $filters = [], int $perPage = 15, string $orderBy = 'created_at', string $orderDir = 'desc'): LengthAwarePaginator
     {
-        $query = MasterKurikulum::with(['unitPendidikan', 'tahunAjaran', 'semester', 'creator', 'updater'])
+        $query = MasterKurikulum::with([
+            'unitPendidikan',
+            'tahunAjaran',
+            'semester',
+            'creator',
+            'updater',
+            'approver',
+            'subjects' => fn ($q) => $q->select(['id', 'kurikulum_id', 'unit_pendidikan_id', 'kode_mapel', 'nama_mapel', 'code', 'name', 'kelompok_mapel', 'kategori'])->orderBy('nama_mapel'),
+        ])
+            ->withCount('subjects')
             ->filter($filters);
 
         $allowedSorts = ['kode_kurikulum', 'nama_kurikulum', 'jenis_kurikulum', 'jenjang', 'status', 'tanggal_mulai', 'tanggal_selesai', 'created_at'];
@@ -26,7 +35,17 @@ class MasterKurikulumRepository implements MasterKurikulumRepositoryInterface
     public function findById(string $id): ?MasterKurikulum
     {
         return MasterKurikulum::withTrashed()
-            ->with(['unitPendidikan', 'tahunAjaran', 'semester', 'creator', 'updater', 'deleter'])
+            ->with([
+                'unitPendidikan',
+                'tahunAjaran',
+                'semester',
+                'creator',
+                'updater',
+                'deleter',
+                'approver',
+                'subjects' => fn ($q) => $q->select(['id', 'kurikulum_id', 'unit_pendidikan_id', 'kode_mapel', 'nama_mapel', 'code', 'name', 'kelompok_mapel', 'kategori'])->orderBy('nama_mapel'),
+            ])
+            ->withCount('subjects')
             ->where(function ($q) use ($id) {
                 $q->where('id', $id)
                     ->orWhere('kode_kurikulum', $id);

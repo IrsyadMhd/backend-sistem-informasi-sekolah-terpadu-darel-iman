@@ -72,9 +72,16 @@ class MutabaahDailyService
                     continue;
                 }
 
-                $tplId = MutabaahTemplate::query()
-                    ->where(fn ($q) => $q->where('education_unit_id', $unit)->orWhereNull('education_unit_id'))
-                    ->value('id');
+                $tplId = MutabaahTemplateAssignment::query()
+                    ->active()
+                    ->byDate($date)
+                    ->where('education_unit_id', $unit)
+                    ->where('academic_year_id', $activeYearId)
+                    ->where('semester_id', $activeSemId)
+                    ->where(fn ($q) => $q->whereNull('kelas_id')->orWhere('kelas_id', $cls->parent_id ?? $cls->id))
+                    ->where(fn ($q) => $q->whereNull('rombel_id')->orWhere('rombel_id', $cls->id))
+                    ->orderByDesc('priority')
+                    ->value('template_id');
 
                 MutabaahSupervisorAssignment::firstOrCreate(
                     [
@@ -119,12 +126,17 @@ class MutabaahDailyService
         }
         $assignment = $assignments->first();
         $template = $assignment ? $this->resolveTemplate($assignment, $date) : null;
+        $calendarContext = app(CalendarOperationalResolverService::class)->resolveForUnitAndDate(
+            $date,
+            $assignment?->educationUnit
+        );
 
         return [
             'date' => $date,
             'assignments' => $assignments->map(fn ($item) => $this->assignmentData($item, $user)),
             'selected_assignment_id' => $assignment?->id,
             'template' => $template ? $this->templateData($template, $assignment) : null,
+            'calendar_context' => $calendarContext,
             'can_reopen' => ($user->hasRole('Super Admin') || $user->can('mutabaah.daily.reopen')) && ! $user->hasRole('Kepala Sekolah'),
         ];
     }
@@ -305,7 +317,8 @@ class MutabaahDailyService
             foreach ($headers as $header) {
                 $this->studentScope($assignment)->findOrFail($header->student_id);
                 abort_if($header->status->value !== 'draft', 409, 'Sebagian data sudah difinalisasi.');
-                $header->update(['status' => 'finalized', 'finalized_by' => $user->id, 'finalized_at' => now(), 'updated_by' => $user->id]);
+                $alreadyParentSigned = $header->parentSignatures()->where('signature_status', 'approved')->exists();
+                $header->update(['status' => $alreadyParentSigned ? 'parent_signed' : 'finalized', 'finalized_by' => $user->id, 'finalized_at' => now(), 'updated_by' => $user->id]);
             }
 
             return $headers->count();
@@ -353,17 +366,526 @@ class MutabaahDailyService
     private function resolveTemplate(MutabaahSupervisorAssignment $assignment, string $date): ?MutabaahTemplate
     {
         if ($assignment->template_id) {
-            return MutabaahTemplate::with('items.agendaItem.category')->active()->byDate($date)->find($assignment->template_id);
+            $explicit = MutabaahTemplate::with('items.agendaItem.category')->active()->byDate($date)->find($assignment->template_id);
+            if ($explicit) {
+                return $explicit;
+            }
         }
+
         $matched = MutabaahTemplateAssignment::query()->active()->byDate($date)
             ->where('education_unit_id', $assignment->education_unit_id)
-            ->where('academic_year_id', $assignment->academic_year_id)->where('semester_id', $assignment->semester_id)
+            ->when($assignment->academic_year_id, fn ($q, $ay) => $q->where('academic_year_id', $ay))
+            ->when($assignment->semester_id, fn ($q, $sem) => $q->where('semester_id', $sem))
             ->where(fn ($q) => $q->whereNull('kelas_id')->orWhere('kelas_id', $assignment->kelas_id))
             ->where(fn ($q) => $q->whereNull('rombel_id')->orWhere('rombel_id', $assignment->rombel_id))
             ->orderByDesc('priority')->first();
 
-        return $matched?->template()->with('items.agendaItem.category')->first()
-            ?? MutabaahTemplate::where('is_active', true)->first();
+        if ($matched) {
+            $tpl = $matched->template()->with('items.agendaItem.category')->where('is_active', true)->first();
+            if ($tpl) {
+                return $tpl;
+            }
+        }
+
+        if ($assignment->education_unit_id) {
+            $unitTpl = MutabaahTemplate::with('items.agendaItem.category')
+                ->where('education_unit_id', $assignment->education_unit_id)
+                ->where('is_active', true)
+                ->first();
+            if ($unitTpl) {
+                return $unitTpl;
+            }
+        }
+
+        return MutabaahTemplate::with('items.agendaItem.category')->where('is_active', true)->first();
+    }
+
+    public function resolveStudentTemplate(Student $student, string $date): ?MutabaahTemplate
+    {
+        $matched = MutabaahTemplateAssignment::query()
+            ->active()
+            ->byDate($date)
+            ->where('education_unit_id', $student->unit_id)
+            ->where(fn ($q) => $q->whereNull('kelas_id')->orWhere('kelas_id', $student->class_id)->orWhere('kelas_id', $student->kelas_id))
+            ->where(fn ($q) => $q->whereNull('rombel_id')->orWhere('rombel_id', $student->kelas_id))
+            ->orderByDesc('priority')
+            ->first();
+
+        if ($matched) {
+            $tpl = $matched->template()->with('items.agendaItem.category')->where('is_active', true)->first();
+            if ($tpl) {
+                return $tpl;
+            }
+        }
+
+        if ($student->unit_id) {
+            $unitTpl = MutabaahTemplate::with('items.agendaItem.category')
+                ->where('education_unit_id', $student->unit_id)
+                ->where('is_active', true)
+                ->first();
+            if ($unitTpl) {
+                return $unitTpl;
+            }
+        }
+
+        return MutabaahTemplate::with('items.agendaItem.category')->where('is_active', true)->orderByDesc('created_at')->first()
+            ?? MutabaahTemplate::with('items.agendaItem.category')->first();
+    }
+
+    public function studentSheet(User $user, string $studentId, string $dateFrom, string $dateTo): array
+    {
+        $student = Student::with(['educationUnit:id,name,code,level,program_type', 'kelas:id,nama_kelas,tingkat,jenjang', 'schoolClass:id,name,level'])->findOrFail($studentId);
+        if (! $this->accessScope->hasGlobalScope($user)) {
+            $this->accessScope->assertEducationUnitAccess($user, (string) $student->unit_id);
+        }
+
+        $template = $this->resolveStudentTemplate($student, $dateTo);
+        $unit = $student->educationUnit;
+        $isBoarding = $unit
+            ? (strtolower((string) ($unit->program_type ?? '')) === 'boarding' || Str::contains(strtoupper($unit->name . ' ' . $unit->code . ' ' . ($unit->level ?? '')), ['PONPES', 'MAHAD', 'PESANTREN']))
+            : false;
+        $programType = $isBoarding ? 'boarding' : 'fullday';
+
+        $rules = DB::table('mutabaah_input_rules')
+            ->where('program_type', $programType)
+            ->where('is_active', true)
+            ->get()
+            ->keyBy('agenda_item_id');
+
+        $resolver = app(CalendarOperationalResolverService::class);
+        $resolveDate = Carbon::now('Asia/Jakarta')->min(Carbon::parse($dateTo))->toDateString();
+        $calendarContext = $resolver->resolveForUnitAndDate(
+            $resolveDate,
+            $unit,
+            $programType,
+            $student
+        );
+        $calendarDays = [];
+        $cursor = Carbon::parse($dateFrom)->startOfDay();
+        $endCursor = Carbon::parse($dateTo)->startOfDay();
+        while ($cursor->lte($endCursor)) {
+            $dKey = $cursor->toDateString();
+            $calendarDays[$dKey] = $resolver->resolveForUnitAndDate($dKey, $unit, $programType, $student);
+            $cursor->addDay();
+        }
+        $isFullHomeDay = (bool) ($calendarContext['is_full_home'] ?? false);
+
+        $items = $template
+            ? $template->items->where('is_active', true)->sortBy('sort_order')->values()->map(function ($item, $idx) use ($rules, $programType, $isBoarding, $isFullHomeDay) {
+                $rule = $rules->get($item->agenda_item_id);
+                $isHome = $isFullHomeDay || ($programType === 'fullday' && ($rule?->input_source === 'parent' || $rule?->location === 'home'));
+
+                return [
+                    'no' => $item->sort_order ?: ($idx + 1),
+                    'template_item_id' => $item->id,
+                    'agenda_item_id' => $item->agenda_item_id,
+                    'code' => $item->agendaItem?->code ?? "AGENDA-{$idx}",
+                    'name' => $item->agendaItem?->name ?? '-',
+                    'displayName' => $item->agendaItem?->name ?? '-',
+                    'category' => $item->agendaItem?->category?->name ?? "Mutaba'ah Yaumiyyah",
+                    'scope' => $isFullHomeDay ? 'home' : ($isBoarding ? 'dorm' : ($isHome ? 'home' : 'school')),
+                    'role' => $isFullHomeDay ? 'Ortu' : ($isBoarding ? 'Musyrif' : ($isHome ? 'Ortu' : 'Ustadz')),
+                ];
+            })
+            : collect();
+
+        $headers = MutabaahDailyHeader::query()
+            ->with(['details', 'parentSignatures'])
+            ->where('student_id', $student->id)
+            ->whereDate('activity_date', '>=', $dateFrom)
+            ->whereDate('activity_date', '<=', $dateTo)
+            ->get();
+
+        $cells = [];
+        $dailySignatures = [];
+        foreach ($headers as $h) {
+            $dStr = Carbon::parse($h->activity_date)->toDateString();
+            $hStatus = $h->status?->value ?? (string) $h->status;
+            $leftSigned = $hStatus === 'finalized' || ! empty($h->finalized_at);
+            $rightSigned = $hStatus === 'parent_signed' || $h->parentSignatures->contains(fn ($sig) => ($sig->signature_status?->value ?? $sig->signature_status) === 'approved');
+            $dailySignatures[$dStr] = [
+                'left' => ($dailySignatures[$dStr]['left'] ?? false) || $leftSigned,
+                'right' => ($dailySignatures[$dStr]['right'] ?? false) || $rightSigned,
+            ];
+            foreach ($h->details as $det) {
+                $statusVal = $det->status_value?->value ?? $det->status_value;
+                if ($statusVal !== null) {
+                    $cells["{$det->template_item_id}:{$dStr}"] = $statusVal;
+                    $cells["{$det->agenda_item_id}:{$dStr}"] = $statusVal;
+                }
+            }
+        }
+
+        return [
+            'student' => [
+                'id' => $student->id,
+                'name' => $student->full_name,
+                'nis' => $student->nis,
+                'unit_id' => $student->unit_id,
+                'unit_name' => $unit?->name,
+                'class_name' => $student->kelas?->nama_kelas ?? $student->schoolClass?->name,
+                'is_boarding' => $isBoarding,
+                'program_type' => $programType,
+            ],
+            'template' => $template ? [
+                'id' => $template->id,
+                'name' => $template->name,
+                'program_type' => $programType,
+                'items' => $items,
+            ] : null,
+            'cells' => $cells,
+            'daily_signatures' => $dailySignatures,
+            'calendar_context' => $calendarContext,
+            'calendar_days' => $calendarDays,
+        ];
+    }
+
+    public function saveStudentSheet(User $user, array $data): array
+    {
+        abort_if($user->hasRole('Kepala Sekolah'), 403, 'Akses Kepala Sekolah hanya untuk monitoring dan rekapitulasi data.');
+
+        $student = Student::with('educationUnit:id,name,code,level,program_type')->findOrFail($data['student_id']);
+        if (! $this->accessScope->hasGlobalScope($user)) {
+            $this->accessScope->assertEducationUnitAccess($user, (string) $student->unit_id);
+        }
+
+        $unit = $student->educationUnit;
+        $isBoarding = $unit
+            ? (strtolower((string) ($unit->program_type ?? '')) === 'boarding' || Str::contains(strtoupper($unit->name . ' ' . $unit->code . ' ' . ($unit->level ?? '')), ['PONPES', 'MAHAD', 'PESANTREN']))
+            : false;
+        $programType = $isBoarding ? 'boarding' : 'fullday';
+        $resolver = app(CalendarOperationalResolverService::class);
+
+        return DB::transaction(function () use ($user, $student, $data, $unit, $isBoarding, $programType, $resolver) {
+            $academicYearId = AcademicYear::where('is_active', true)->value('id') ?? AcademicYear::latest('start_date')->value('id');
+            $semesterId = Semester::where('academic_year_id', $academicYearId)->where('is_active', true)->value('id') ?? Semester::value('id');
+            $supervisorId = MutabaahSupervisorAssignment::query()
+                ->where('education_unit_id', $student->unit_id)
+                ->value('id') ?? MutabaahSupervisorAssignment::value('id');
+
+            $grouped = collect($data['cells'])->groupBy('activity_date');
+            $updatedHeaders = 0;
+
+            foreach ($grouped as $dateStr => $rows) {
+                $dayCtx = $resolver->resolveForUnitAndDate($dateStr, $unit, $programType, $student);
+                abort_if(
+                    (bool) ($dayCtx['is_full_home'] ?? false),
+                    422,
+                    "Tanggal {$dateStr} adalah {$dayCtx['reason']} (hari libur / di rumah). Pengisian oleh guru/musyrif tidak diperkenankan."
+                );
+                $template = $this->resolveStudentTemplate($student, $dateStr);
+                abort_unless($template, 422, 'Template aktif tidak ditemukan untuk unit/santri ini.');
+
+                $header = MutabaahDailyHeader::firstOrCreate(
+                    ['student_id' => $student->id, 'activity_date' => Carbon::parse($dateStr)->startOfDay(), 'template_id' => $template->id],
+                    [
+                        'supervisor_assignment_id' => $supervisorId,
+                        'education_unit_id' => $student->unit_id,
+                        'kelas_id' => $student->class_id,
+                        'rombel_id' => $student->kelas_id,
+                        'academic_year_id' => $academicYearId,
+                        'semester_id' => $semesterId,
+                        'status' => 'draft',
+                        'total_items' => $template->items->where('is_active', true)->count(),
+                        'created_by' => $user->id,
+                        'updated_by' => $user->id,
+                    ]
+                );
+
+                $validItems = $template->items()->where('is_active', true)->get()->keyBy('id');
+                foreach ($rows as $cell) {
+                    $item = $validItems->get($cell['template_item_id']);
+                    if (! $item) {
+                        continue;
+                    }
+                    MutabaahDailyDetail::updateOrCreate(
+                        ['daily_header_id' => $header->id, 'template_item_id' => $item->id],
+                        [
+                            'agenda_item_id' => $item->agenda_item_id,
+                            'status_value' => $cell['status_value'],
+                            'input_by' => $user->id,
+                            'input_at' => now(),
+                            'input_source' => 'teacher',
+                            'verification_status' => 'verified',
+                            'verified_by' => $user->id,
+                            'verified_at' => now(),
+                        ]
+                    );
+                }
+
+                $this->assessment->recalculate($header);
+                $updatedHeaders++;
+            }
+
+            return ['updated_headers' => $updatedHeaders];
+        });
+    }
+
+    public function classSheet(User $user, string $unitId, string $kelasId, string $date): array
+    {
+        if (! $this->accessScope->hasGlobalScope($user)) {
+            $this->accessScope->assertEducationUnitAccess($user, $unitId);
+        }
+
+        $unit = \App\Models\EducationUnit::findOrFail($unitId);
+        $isBoarding = strtolower((string) ($unit->program_type ?? '')) === 'boarding'
+            || Str::contains(strtoupper($unit->name . ' ' . $unit->code . ' ' . ($unit->level ?? '')), ['PONPES', 'MAHAD', 'PESANTREN']);
+        $programType = $isBoarding ? 'boarding' : 'fullday';
+
+        $calendarContext = app(CalendarOperationalResolverService::class)->resolveForUnitAndDate(
+            $date,
+            $unit,
+            $programType
+        );
+        $isFullHomeDay = (bool) ($calendarContext['is_full_home'] ?? false);
+
+        $students = Student::query()
+            ->where('is_active', true)
+            ->where('unit_id', $unitId)
+            ->byClass($kelasId)
+            ->orderBy('full_name')
+            ->limit(100)
+            ->get(['id', 'full_name', 'nis', 'unit_id', 'kelas_id', 'class_id']);
+
+        $anchorStudent = $students->first() ?? new Student(['unit_id' => $unitId, 'kelas_id' => $kelasId]);
+        $template = $this->resolveStudentTemplate($anchorStudent, $date);
+
+        $rules = DB::table('mutabaah_input_rules')
+            ->where('program_type', $programType)
+            ->where('is_active', true)
+            ->get()
+            ->keyBy('agenda_item_id');
+
+        $items = $template
+            ? $template->items->where('is_active', true)->sortBy('sort_order')->values()->map(function ($item, $idx) use ($rules, $programType, $isBoarding, $isFullHomeDay) {
+                $rule = $rules->get($item->agenda_item_id);
+                $isHome = $isFullHomeDay || ($programType === 'fullday' && ($rule?->input_source === 'parent' || $rule?->location === 'home'));
+
+                return [
+                    'no' => $item->sort_order ?: ($idx + 1),
+                    'template_item_id' => $item->id,
+                    'agenda_item_id' => $item->agenda_item_id,
+                    'code' => $item->agendaItem?->code ?? "AGENDA-{$idx}",
+                    'name' => $item->agendaItem?->name ?? '-',
+                    'category' => $item->agendaItem?->category?->name ?? "Mutaba'ah Yaumiyyah",
+                    'scope' => $isFullHomeDay ? 'home' : ($isBoarding ? 'dorm' : ($isHome ? 'home' : 'school')),
+                ];
+            })
+            : collect();
+
+        $cells = [];
+        if ($students->isNotEmpty()) {
+            $headers = MutabaahDailyHeader::query()
+                ->with('details')
+                ->whereIn('student_id', $students->pluck('id'))
+                ->whereDate('activity_date', $date)
+                ->get();
+
+            foreach ($headers as $h) {
+                foreach ($h->details as $det) {
+                    $statusVal = $det->status_value?->value ?? $det->status_value;
+                    if ($statusVal !== null) {
+                        $cells["{$h->student_id}:{$det->template_item_id}"] = $statusVal;
+                    }
+                }
+            }
+        }
+
+        return [
+            'unit' => [
+                'id' => $unit->id,
+                'name' => $unit->name,
+                'is_boarding' => $isBoarding,
+                'program_type' => $programType,
+            ],
+            'activity_date' => $date,
+            'calendar_context' => $calendarContext,
+            'template' => $template ? [
+                'id' => $template->id,
+                'name' => $template->name,
+                'items' => $items,
+            ] : null,
+            'students' => $students->map(fn ($s) => [
+                'id' => $s->id,
+                'full_name' => $s->full_name,
+                'nis' => $s->nis ?: '-',
+            ])->values(),
+            'cells' => $cells,
+        ];
+    }
+
+    public function saveClassSheet(User $user, array $data): array
+    {
+        abort_if($user->hasRole('Kepala Sekolah'), 403, 'Akses Kepala Sekolah hanya untuk monitoring dan rekapitulasi data.');
+
+        $unitId = $data['education_unit_id'];
+        if (! $this->accessScope->hasGlobalScope($user)) {
+            $this->accessScope->assertEducationUnitAccess($user, $unitId);
+        }
+
+        $unit = \App\Models\EducationUnit::findOrFail($unitId);
+        $isBoarding = strtolower((string) ($unit->program_type ?? '')) === 'boarding'
+            || Str::contains(strtoupper($unit->name . ' ' . $unit->code . ' ' . ($unit->level ?? '')), ['PONPES', 'MAHAD', 'PESANTREN']);
+        $programType = $isBoarding ? 'boarding' : 'fullday';
+        $dateStr = Carbon::parse($data['activity_date'])->toDateString();
+
+        $dayCtx = app(CalendarOperationalResolverService::class)->resolveForUnitAndDate($dateStr, $unit, $programType);
+        abort_if(
+            (bool) ($dayCtx['is_full_home'] ?? false),
+            422,
+            "Tanggal {$dateStr} adalah {$dayCtx['reason']} (hari libur / di rumah). Pengisian oleh guru/musyrif tidak diperkenankan."
+        );
+
+        return DB::transaction(function () use ($user, $data, $unitId, $dateStr) {
+            $academicYearId = AcademicYear::where('is_active', true)->value('id') ?? AcademicYear::latest('start_date')->value('id');
+            $semesterId = Semester::where('academic_year_id', $academicYearId)->where('is_active', true)->value('id') ?? Semester::value('id');
+            $supervisorId = MutabaahSupervisorAssignment::query()
+                ->where('education_unit_id', $unitId)
+                ->value('id') ?? MutabaahSupervisorAssignment::value('id');
+
+            $grouped = collect($data['entries'])->groupBy('student_id');
+            $studentIds = $grouped->keys()->all();
+            $studentsMap = Student::whereIn('id', $studentIds)->get()->keyBy('id');
+            $updatedHeaders = 0;
+
+            foreach ($grouped as $studentId => $rows) {
+                $student = $studentsMap->get($studentId);
+                if (! $student) {
+                    continue;
+                }
+                $template = $this->resolveStudentTemplate($student, $dateStr);
+                abort_unless($template, 422, 'Template aktif tidak ditemukan untuk unit/santri ini.');
+
+                $header = MutabaahDailyHeader::firstOrCreate(
+                    ['student_id' => $student->id, 'activity_date' => Carbon::parse($dateStr)->startOfDay(), 'template_id' => $template->id],
+                    [
+                        'supervisor_assignment_id' => $supervisorId,
+                        'education_unit_id' => $student->unit_id,
+                        'kelas_id' => $student->class_id,
+                        'rombel_id' => $student->kelas_id,
+                        'academic_year_id' => $academicYearId,
+                        'semester_id' => $semesterId,
+                        'status' => 'draft',
+                        'total_items' => $template->items->where('is_active', true)->count(),
+                        'created_by' => $user->id,
+                        'updated_by' => $user->id,
+                    ]
+                );
+
+                $validItems = $template->items()->where('is_active', true)->get()->keyBy('id');
+                foreach ($rows as $cell) {
+                    $item = $validItems->get($cell['template_item_id']);
+                    if (! $item) {
+                        continue;
+                    }
+                    MutabaahDailyDetail::updateOrCreate(
+                        ['daily_header_id' => $header->id, 'template_item_id' => $item->id],
+                        [
+                            'agenda_item_id' => $item->agenda_item_id,
+                            'status_value' => $cell['status_value'],
+                            'input_by' => $user->id,
+                            'input_at' => now(),
+                            'input_source' => 'teacher',
+                            'verification_status' => 'verified',
+                            'verified_by' => $user->id,
+                            'verified_at' => now(),
+                        ]
+                    );
+                }
+
+                $this->assessment->recalculate($header);
+                $updatedHeaders++;
+            }
+
+            return ['updated_headers' => $updatedHeaders];
+        });
+    }
+
+    public function quickAddAgenda(User $user, array $data): array
+    {
+        abort_if($user->hasRole('Kepala Sekolah'), 403, 'Akses Kepala Sekolah hanya untuk monitoring.');
+
+        $unitId = $data['unit_id'] ?? null;
+        $student = ! empty($data['student_id']) ? Student::with('educationUnit')->find($data['student_id']) : null;
+        if (! $unitId && $student) {
+            $unitId = $student->unit_id;
+        }
+        $unit = $unitId ? \App\Models\EducationUnit::find($unitId) : $student?->educationUnit;
+
+        $isBoarding = false;
+        if ($unit) {
+            $prog = strtolower((string) ($unit->program_type ?? ''));
+            $isBoarding = $prog === 'boarding'
+                || Str::contains(strtoupper(($unit->name ?? '') . ' ' . ($unit->code ?? '') . ' ' . ($unit->level ?? '')), ['PONPES', 'MAHAD', 'PESANTREN']);
+        }
+
+        $programType = $isBoarding ? 'boarding' : 'fullday';
+        $scope = $isBoarding ? 'boarding' : (($data['scope'] ?? 'school') === 'home' ? 'home' : 'school');
+
+        return DB::transaction(function () use ($user, $data, $student, $unit, $isBoarding, $programType, $scope) {
+            $baseCode = Str::upper(Str::slug($data['name'], '-'));
+            $code = ! empty($data['code']) ? Str::upper(trim($data['code'])) : ($baseCode ?: 'AGENDA-' . Str::upper(Str::random(5)));
+            if (\App\Models\MutabaahAgendaItem::where('code', $code)->exists()) {
+                $code .= '-' . rand(10, 99);
+            }
+
+            $maxOrder = (int) \App\Models\MutabaahAgendaItem::max('sort_order');
+            $agenda = \App\Models\MutabaahAgendaItem::create([
+                'category_id' => $data['category_id'],
+                'code' => $code,
+                'name' => trim($data['name']),
+                'input_type' => 'status',
+                'weight' => 5,
+                'sort_order' => $maxOrder + 1,
+                'is_active' => true,
+            ]);
+
+            DB::table('mutabaah_input_rules')->updateOrInsert(
+                ['program_type' => $programType, 'agenda_item_id' => $agenda->id],
+                [
+                    'id' => (string) Str::uuid(),
+                    'input_source' => $isBoarding ? 'musyrif' : ($scope === 'home' ? 'parent' : 'teacher'),
+                    'location' => $isBoarding ? 'boarding' : $scope,
+                    'requires_verification' => $scope === 'home',
+                    'is_active' => true,
+                    'created_by' => $user->id,
+                    'updated_by' => $user->id,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]
+            );
+
+            $template = $student
+                ? $this->resolveStudentTemplate($student, now()->toDateString())
+                : ($unit ? MutabaahTemplate::where('education_unit_id', $unit->id)->where('is_active', true)->first() : null);
+
+            $templateItem = null;
+            if ($template) {
+                $maxTplOrder = (int) $template->items()->max('sort_order');
+                $templateItem = \App\Models\MutabaahTemplateItem::firstOrCreate(
+                    ['template_id' => $template->id, 'agenda_item_id' => $agenda->id],
+                    [
+                        'weight' => 5,
+                        'sort_order' => $maxTplOrder + 1,
+                        'is_required' => true,
+                        'is_active' => true,
+                    ]
+                );
+            }
+
+            \Illuminate\Support\Facades\Cache::forget('mutabaah_options_all');
+            if ($unit) {
+                \Illuminate\Support\Facades\Cache::forget('mutabaah_options_' . $unit->id);
+            }
+            \Illuminate\Support\Facades\Cache::forget("mutabaah_input_rules_{$programType}");
+
+            return [
+                'agenda' => $agenda->load('category:id,code,name'),
+                'template_item_id' => $templateItem?->id,
+                'program_type' => $programType,
+                'scope' => $scope,
+            ];
+        });
     }
 
     private function header(Student $student, MutabaahSupervisorAssignment $assignment, MutabaahTemplate $template, string $date, string $userId): MutabaahDailyHeader

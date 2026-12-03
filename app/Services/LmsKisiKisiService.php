@@ -65,6 +65,28 @@ class LmsKisiKisiService
             $data['created_by'] = $user->id;
         }
 
+        if (empty($data['tahun_ajaran_id'])) {
+            $semesterAy = ! empty($data['semester_id'])
+                ? Semester::query()->where('id', $data['semester_id'])->value('academic_year_id')
+                : null;
+            $cpAy = ! empty($data['cp_id'])
+                ? CapaianPembelajaran::query()->where('id', $data['cp_id'])->value('tahun_ajaran_id')
+                : null;
+            $data['tahun_ajaran_id'] = $semesterAy
+                ?? $cpAy
+                ?? AcademicYear::query()->where('is_active', true)->value('id')
+                ?? AcademicYear::query()->latest()->value('id');
+        }
+
+        if (empty($data['kurikulum_id'])) {
+            $cpKurikulum = ! empty($data['cp_id'])
+                ? CapaianPembelajaran::query()->where('id', $data['cp_id'])->value('kurikulum_id')
+                : null;
+            $data['kurikulum_id'] = $cpKurikulum
+                ?? MasterKurikulum::query()->where('status', true)->value('id')
+                ?? MasterKurikulum::query()->latest()->value('id');
+        }
+
         $kisi = $this->kisiKisiRepository->create($data);
 
         Log::info('[AUDIT LOG] Membuat Kisi-kisi Ujian Baru', [

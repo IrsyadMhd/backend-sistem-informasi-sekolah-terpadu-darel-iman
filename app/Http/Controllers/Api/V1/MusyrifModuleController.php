@@ -14,6 +14,8 @@ use App\Models\User;
 use App\Models\WorshipAttendanceDetail;
 use App\Models\WorshipAttendanceTemplate;
 use App\Services\AccessScopeService;
+use App\Services\ParentStudentNotificationService;
+use App\Services\RealtimeBroadcastService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -162,6 +164,44 @@ class MusyrifModuleController extends Controller
                 'notes' => $validated['notes'] ?? null,
             ]
         );
+
+        try {
+            $nowWib = now('Asia/Jakarta');
+            $isHadir = str_contains($validated['attendance_status'], 'hadir');
+            app(RealtimeBroadcastService::class)->broadcastStudentActivity((string) $student->id, [
+                'id' => 'worship-' . $detail->id,
+                'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                'type' => 'worship',
+                'title' => $template->nama ?? ('Sholat ' . ucfirst($validated['prayer_name'])),
+                'subtitle' => $isHadir ? 'Tercatat hadir di masjid/asrama' : ucfirst(str_replace('_', ' ', $validated['attendance_status'])),
+                'date_label' => 'Hari ini',
+                'time_label' => $nowWib->format('H:i'),
+                'is_past' => false,
+                'badge_label' => $isHadir ? 'Hadir' : ucfirst(str_replace('_', ' ', $validated['attendance_status'])),
+                'badge_type' => $isHadir ? 'green' : 'yellow',
+                'icon' => 'mosque',
+                'icon_bg' => '#ECFDF5',
+                'icon_color' => '#10B981',
+                'screen' => 'Mutabaah',
+                'verifier_role' => 'Musyrif / Pembina Ibadah',
+                'verifier_name' => $request->user()?->name,
+            ]);
+        } catch (\Throwable) {}
+
+        try {
+            $prayerTitle = $template->nama ?? ('Sholat ' . ucfirst($validated['prayer_name']));
+            $statusText = str_contains($validated['attendance_status'], 'hadir')
+                ? 'hadir berjamaah/tepat waktu'
+                : str_replace('_', ' ', $validated['attendance_status']);
+            app(ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $student->id,
+                title: "Presensi {$prayerTitle}",
+                body: "Ananda {$student->full_name} tercatat {$statusText} pada {$prayerTitle}.",
+                channel: 'worship_attendance',
+                metadata: ['type' => 'worship', 'detail_id' => (string) $detail->id],
+                includeStudent: true
+            );
+        } catch (\Throwable) {}
 
         return response()->json([
             'success' => true,
@@ -318,6 +358,48 @@ class MusyrifModuleController extends Controller
             app(\App\Services\TahfizhAchievementService::class)->synchronize($student);
         } catch (\Throwable) {}
 
+        try {
+            $nowWib = now('Asia/Jakarta');
+            $surahDisplay = $log->hafalan_surah_name ?: ($log->murajaah_text ?: 'Al-Qur\'an');
+            $ayahSuffix = ($log->hafalan_ayah_start && $log->hafalan_ayah_end)
+                ? " (Ayat {$log->hafalan_ayah_start}–{$log->hafalan_ayah_end})"
+                : '';
+            app(RealtimeBroadcastService::class)->broadcastStudentActivity((string) $student->id, [
+                'id' => 'tahfizh-' . $log->id,
+                'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                'type' => 'tahfizh',
+                'title' => 'Membaca Al-Qur’an (Tahfizh)',
+                'subtitle' => 'Surah ' . $surahDisplay . $ayahSuffix,
+                'date_label' => 'Hari ini',
+                'time_label' => $nowWib->format('H:i'),
+                'is_past' => false,
+                'badge_label' => 'Selesai',
+                'badge_type' => 'green',
+                'icon' => 'book-open-page-variant',
+                'icon_bg' => '#FEF2F2',
+                'icon_color' => '#EF4444',
+                'screen' => 'Tahfizh',
+                'verifier_role' => 'Guru Pembimbing Tahfizh',
+                'verifier_name' => $request->user()?->name,
+            ]);
+        } catch (\Throwable) {}
+
+        try {
+            $surahDisplay = $log->hafalan_surah_name ?: ($log->murajaah_text ?: 'Al-Qur\'an');
+            $ayahSuffix = ($log->hafalan_ayah_start && $log->hafalan_ayah_end)
+                ? " (Ayat {$log->hafalan_ayah_start}–{$log->hafalan_ayah_end})"
+                : '';
+            $logType = is_array($log->metadata) ? ($log->metadata['type'] ?? 'Tahfizh') : 'Tahfizh';
+            app(ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $student->id,
+                title: 'Setoran Tahfizh Santri',
+                body: "Ananda {$student->full_name} telah menyetorkan {$logType} Surah {$surahDisplay}{$ayahSuffix}.",
+                channel: 'tahfizh',
+                metadata: ['type' => 'tahfizh', 'log_id' => (string) $log->id],
+                includeStudent: true
+            );
+        } catch (\Throwable) {}
+
         return response()->json([
             'success' => true,
             'message' => 'Setoran hafalan Tahfizh santri berhasil dicatat.',
@@ -381,6 +463,54 @@ class MusyrifModuleController extends Controller
         $validated['examiner_id'] = $request->user()?->id;
         $exam = TahfizhExam::create($validated);
 
+        try {
+            $nowWib = now('Asia/Jakarta');
+            $examTypeLabels = [
+                'tasmi_1_juz' => "Tasmi' 1 Juz",
+                'tasmi_5_juz' => "Tasmi' 5 Juz",
+                'tasmi_10_juz' => "Tasmi' 10 Juz",
+                'tasmi_30_juz' => "Tasmi' 30 Juz",
+                'ujian_tajwid' => 'Ujian Tajwid',
+            ];
+            $typeLabel = $examTypeLabels[$exam->exam_type] ?? ucfirst(str_replace('_', ' ', (string) $exam->exam_type));
+            $parts = [$typeLabel];
+            if ($exam->juz_number) {
+                $parts[] = 'Juz ' . $exam->juz_number;
+            }
+            $scoreLabel = $exam->final_score !== null
+                ? 'Nilai ' . rtrim(rtrim((string) $exam->final_score, '0'), '.')
+                : 'Selesai';
+            app(RealtimeBroadcastService::class)->broadcastStudentActivity((string) $student->id, [
+                'id' => 'tasmi-' . $exam->id,
+                'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                'type' => 'tahfizh',
+                'title' => "Ujian Tasmi' Al-Qur'an",
+                'subtitle' => implode(' • ', $parts),
+                'date_label' => 'Hari ini',
+                'time_label' => $nowWib->format('H:i'),
+                'is_past' => false,
+                'badge_label' => $scoreLabel,
+                'badge_type' => 'green',
+                'icon' => 'book-open-page-variant',
+                'icon_bg' => '#F3E8FF',
+                'icon_color' => '#9333EA',
+                'screen' => 'Tahfizh',
+                'verifier_role' => "Musyrif / Penguji Tasmi'",
+                'verifier_name' => $request->user()?->name,
+            ]);
+        } catch (\Throwable) {}
+
+        try {
+            app(ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $student->id,
+                title: "Hasil Ujian Tasmi' Al-Qur'an",
+                body: "Ananda {$student->full_name} telah mengikuti {$typeLabel}" . ($exam->juz_number ? " (Juz {$exam->juz_number})" : '') . " dengan {$scoreLabel}.",
+                channel: 'tahfizh',
+                metadata: ['type' => 'tasmi', 'exam_id' => (string) $exam->id],
+                includeStudent: true
+            );
+        } catch (\Throwable) {}
+
         return response()->json([
             'success' => true,
             'message' => 'Data Ujian Tasmi\' berhasil disimpan.',
@@ -393,10 +523,21 @@ class MusyrifModuleController extends Controller
      */
     public function indexDisciplineCategories(Request $request): JsonResponse
     {
-        $categories = DisciplineCategory::where('is_active', true)
-            ->when($request->type, fn ($q, $t) => $q->where('type', $t))
-            ->orderBy('code')
-            ->get();
+        $user = $request->user();
+        $query = DisciplineCategory::where('is_active', true)
+            ->when($request->type, fn ($q, $t) => $q->where('type', $t));
+
+        if ($user && ! $this->accessScope->hasGlobalScope($user)) {
+            $accessibleUnitIds = $this->accessScope->accessibleEducationUnits($user)->pluck('id');
+            if ($accessibleUnitIds->isNotEmpty()) {
+                $query->where(function ($q) use ($accessibleUnitIds) {
+                    $q->whereIn('education_unit_id', $accessibleUnitIds)
+                      ->orWhereNull('education_unit_id');
+                });
+            }
+        }
+
+        $categories = $query->orderBy('code')->get();
 
         return response()->json([
             'success' => true,
@@ -454,7 +595,46 @@ class MusyrifModuleController extends Controller
         $this->assertStudentAccess($student, $request->user());
 
         $validated['reported_by_id'] = $request->user()?->id;
+        if (empty($validated['academic_year_id'])) {
+            $validated['academic_year_id'] = \App\Models\AcademicYear::where('is_active', true)->value('id');
+        }
         $transaction = StudentPointTransaction::create($validated);
+
+        try {
+            $nowWib = now('Asia/Jakarta');
+            $isPositive = (int) $transaction->points > 0;
+            $catName = $transaction->category?->name;
+            $titleText = ($isPositive ? 'Kedisiplinan Baik' : 'Catatan Pembinaan') . ($catName ? ": {$catName}" : '');
+            $descText = trim((string) ($transaction->description ?: '')) ?: ($isPositive ? 'Apresiasi sikap & kedisiplinan santri.' : 'Catatan pembinaan kedisiplinan santri.');
+
+            app(RealtimeBroadcastService::class)->broadcastStudentActivity((string) $student->id, [
+                'id' => 'discipline-' . $transaction->id,
+                'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                'type' => 'kedisiplinan',
+                'title' => $titleText,
+                'subtitle' => $descText,
+                'date_label' => 'Hari ini',
+                'time_label' => $nowWib->format('H:i'),
+                'is_past' => false,
+                'badge_label' => $isPositive ? 'Kedisiplinan Baik' : 'Pembinaan',
+                'badge_type' => $isPositive ? 'green' : 'amber',
+                'icon' => $isPositive ? 'shield-check' : 'shield-alert-outline',
+                'icon_bg' => $isPositive ? '#ECFDF5' : '#FFFBEB',
+                'icon_color' => $isPositive ? '#059669' : '#D97706',
+                'screen' => 'Pelanggaran',
+                'verifier_role' => 'Musyrif Asrama',
+                'verifier_name' => $request->user()?->name,
+            ]);
+
+            app(ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $student->id,
+                title: $isPositive ? 'Apresiasi Prestasi & Adab Santri' : 'Catatan Pembinaan Kedisiplinan Santri',
+                body: "Ananda {$student->full_name}: {$descText}",
+                channel: 'discipline',
+                metadata: ['type' => 'discipline_point', 'transaction_id' => (string) $transaction->id],
+                includeStudent: true
+            );
+        } catch (\Throwable) {}
 
         return response()->json([
             'success' => true,
@@ -512,6 +692,45 @@ class MusyrifModuleController extends Controller
 
         $validated['handled_by_musyrif_id'] = $request->user()?->id;
         $log = ClinicLog::create($validated);
+
+        try {
+            $nowWib = now('Asia/Jakarta');
+            $statusMap = [
+                'rawat_jalan' => 'Rawat Jalan di Kamar',
+                'istirahat_uksh' => 'Istirahat di UKS Asrama',
+                'dirujuk_rs' => 'Dirujuk ke RS/Klinik',
+                'sembuh' => 'Sembuh',
+            ];
+            $statusLabel = $statusMap[$log->status] ?? ucwords(str_replace('_', ' ', (string) ($log->status ?? 'Istirahat')));
+            $obatPart = ($log->medicine_given && $log->medicine_given !== '-') ? " • Obat: {$log->medicine_given}" : '';
+            app(RealtimeBroadcastService::class)->broadcastStudentActivity((string) $student->id, [
+                'id' => 'clinic-' . $log->id,
+                'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                'type' => 'kesehatan',
+                'title' => 'Log Kesehatan & Klinik Asrama',
+                'subtitle' => 'Keluhan: ' . ($log->symptoms ?: '-') . $obatPart,
+                'date_label' => 'Hari ini',
+                'time_label' => $nowWib->format('H:i'),
+                'is_past' => false,
+                'badge_label' => $statusLabel,
+                'badge_type' => $log->status === 'sembuh' ? 'green' : ($log->status === 'dirujuk_rs' ? 'red' : 'amber'),
+                'icon' => 'heart-pulse',
+                'icon_bg' => '#FFF1F2',
+                'icon_color' => '#E11D48',
+                'screen' => 'Kesehatan',
+                'verifier_role' => 'Musyrif / Petugas UKS',
+                'verifier_name' => $request->user()?->name,
+            ]);
+
+            app(ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $student->id,
+                title: 'Info Kesehatan & Klinik Asrama',
+                body: "Ananda {$student->full_name} tercatat di Klinik/UKS ({$statusLabel}). Keluhan: " . ($log->symptoms ?: '-') . $obatPart . '.',
+                channel: 'clinic',
+                metadata: ['type' => 'clinic_log', 'clinic_log_id' => (string) $log->id],
+                includeStudent: false
+            );
+        } catch (\Throwable) {}
 
         return response()->json([
             'success' => true,
@@ -573,7 +792,47 @@ class MusyrifModuleController extends Controller
 
         $validated['musyrif_id'] = $request->user()?->id;
         $validated['status'] = 'deposited';
+        $validated['deposited_at'] = Carbon::parse($validated['deposited_at'])->timezone('Asia/Jakarta');
         $deposit = DormitoryDeposit::create($validated);
+
+        try {
+            $nowWib = now('Asia/Jakarta');
+            $typeMap = [
+                'smartphone' => 'Smartphone / HP',
+                'laptop' => 'Laptop / Notebook',
+                'tablet' => 'Tablet / iPad',
+                'elektronik_lain' => 'Barang Lainnya / Custom',
+            ];
+            $typeLabel = $typeMap[$deposit->item_type] ?? ucwords(str_replace('_', ' ', (string) $deposit->item_type));
+            $serialPart = ($deposit->serial_number && $deposit->serial_number !== '-') ? " • SN/Merk: {$deposit->serial_number}" : '';
+            app(RealtimeBroadcastService::class)->broadcastStudentActivity((string) $student->id, [
+                'id' => 'deposit-' . $deposit->id,
+                'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                'type' => 'titipan',
+                'title' => 'Penitipan Barang Asrama',
+                'subtitle' => "{$deposit->item_name} ({$typeLabel}){$serialPart}",
+                'date_label' => 'Hari ini',
+                'time_label' => $nowWib->format('H:i'),
+                'is_past' => false,
+                'badge_label' => 'Dititipkan',
+                'badge_type' => 'blue',
+                'icon' => 'cellphone-lock',
+                'icon_bg' => '#E0F2FE',
+                'icon_color' => '#0284C7',
+                'screen' => 'Mutabaah',
+                'verifier_role' => 'Musyrif Asrama',
+                'verifier_name' => $request->user()?->name,
+            ]);
+
+            app(ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $student->id,
+                title: 'Penitipan Barang Asrama',
+                body: "Barang milik Ananda {$student->full_name} ({$deposit->item_name} - {$typeLabel}) telah dicatat dititipkan di asrama.",
+                channel: 'dormitory_deposit',
+                metadata: ['type' => 'dormitory_deposit', 'deposit_id' => (string) $deposit->id],
+                includeStudent: true
+            );
+        } catch (\Throwable) {}
 
         return response()->json([
             'success' => true,
@@ -593,6 +852,39 @@ class MusyrifModuleController extends Controller
             'status' => 'retrieved',
             'retrieved_at' => now(),
         ]);
+
+        try {
+            if ($deposit->student_id) {
+                $nowWib = now('Asia/Jakarta');
+                app(RealtimeBroadcastService::class)->broadcastStudentActivity((string) $deposit->student_id, [
+                    'id' => 'deposit-' . $deposit->id,
+                    'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                    'type' => 'titipan',
+                    'title' => 'Pengambilan Barang Titipan',
+                    'subtitle' => ($deposit->item_name ?: 'Barang') . ' telah diambil kembali',
+                    'date_label' => 'Hari ini',
+                    'time_label' => $nowWib->format('H:i'),
+                    'is_past' => false,
+                    'badge_label' => 'Sudah Diambil',
+                    'badge_type' => 'green',
+                    'icon' => 'cellphone-lock',
+                    'icon_bg' => '#E0F2FE',
+                    'icon_color' => '#0284C7',
+                    'screen' => 'Mutabaah',
+                    'verifier_role' => 'Musyrif Asrama',
+                    'verifier_name' => $request->user()?->name,
+                ]);
+
+                app(ParentStudentNotificationService::class)->notifyForStudent(
+                    studentId: (string) $deposit->student_id,
+                    title: 'Pengambilan Barang Titipan',
+                    body: "Barang titipan milik Ananda {$deposit->student?->full_name} ({$deposit->item_name}) telah diambil kembali.",
+                    channel: 'dormitory_deposit',
+                    metadata: ['type' => 'dormitory_deposit_retrieved', 'deposit_id' => (string) $deposit->id],
+                    includeStudent: true
+                );
+            }
+        } catch (\Throwable) {}
 
         return response()->json([
             'success' => true,
@@ -708,18 +1000,25 @@ class MusyrifModuleController extends Controller
         // Tables: Klinik Logs
         $klinikLogs = [];
         if (Schema::hasTable('clinic_logs') && !empty($santriIds)) {
+            $clinicStatusMap = [
+                'rawat_jalan' => 'Rawat Jalan di Kamar',
+                'istirahat_uksh' => 'Istirahat di UKS Asrama',
+                'dirujuk_rs' => 'Dirujuk ke RS/Klinik',
+                'sembuh' => 'Sembuh',
+            ];
             $klinikLogs = ClinicLog::with('student:id,full_name,nis')
                 ->whereIn('student_id', $santriIds)
                 ->orderByDesc('created_at')
                 ->limit(15)
                 ->get()
-                ->map(function ($log) {
+                ->map(function ($log) use ($clinicStatusMap) {
+                    $rawStatus = (string) ($log->status ?? 'istirahat');
                     return [
                         'id' => $log->id,
                         'santri' => $log->student?->full_name ?? 'Santri',
                         'keluhan' => $log->symptoms ?? '-',
                         'obat' => $log->medicine_given ?? '-',
-                        'status' => $log->status ?? 'Istirahat',
+                        'status' => $clinicStatusMap[$rawStatus] ?? ucwords(str_replace('_', ' ', $rawStatus)),
                     ];
                 });
         }
@@ -727,26 +1026,38 @@ class MusyrifModuleController extends Controller
         // Tables: Titipan Logs
         $titipanLogs = [];
         if (Schema::hasTable('dormitory_deposits') && !empty($santriIds)) {
+            $typeMap = [
+                'smartphone' => 'Smartphone / HP',
+                'laptop' => 'Laptop / Notebook',
+                'tablet' => 'Tablet / iPad',
+                'elektronik_lain' => 'Barang Lainnya / Custom',
+            ];
             $titipanLogs = DormitoryDeposit::with('student:id,full_name,nis')
                 ->whereIn('student_id', $santriIds)
                 ->orderByDesc('created_at')
                 ->limit(15)
                 ->get()
-                ->map(function ($item) {
+                ->map(function ($item) use ($typeMap) {
+                    $typeLabel = $typeMap[$item->item_type] ?? ucwords(str_replace('_', ' ', (string) $item->item_type));
                     return [
                         'id' => $item->id,
                         'santri' => $item->student?->full_name ?? 'Santri',
-                        'item' => $item->item_name ?? 'Elektronik',
+                        'jenis' => $typeLabel,
+                        'item' => $item->item_name ?? $typeLabel,
                         'serial' => $item->serial_number ?? '-',
-                        'status' => $item->status ?? 'deposited',
+                        'status' => $item->status === 'retrieved' ? 'Sudah Diambil' : 'Dititipkan',
                     ];
                 });
         }
 
-        // Tables: Mutabaah / Presensi Keasramaan Logs
+        $unitFilterIds = ($request->filled('unit_id') && $request->unit_id !== 'all')
+            ? collect([(string) $request->unit_id])
+            : $accessibleUnitIds;
+
+        // Tables: Mutabaah / Presensi Keasramaan Logs (Dikelompokkan 1 baris per santri per hari)
         $mutabaahLogs = [];
         if (Schema::hasTable('worship_attendance_details') && !empty($santriIds)) {
-            $mutabaahLogs = WorshipAttendanceDetail::with([
+            $rawMutabaahQuery = WorshipAttendanceDetail::with([
                 'student:id,full_name,nis,kelas_id,unit_id',
                 'student.kelas:id,nama_kelas',
                 'student.unit:id,name',
@@ -755,36 +1066,98 @@ class MusyrifModuleController extends Controller
             ])
                 ->whereIn('student_id', $santriIds)
                 ->orderByDesc('attended_at')
-                ->limit(100)
-                ->get()
-                ->map(function ($w) {
-                    $tpl = $w->session?->template;
-                    $isSunnah = $tpl?->obligation_type === 'sunnah' || $tpl?->category === 'shalat_sunnah';
-                    return [
-                        'id' => $w->id,
-                        'student_id' => $w->student_id,
-                        'santri' => $w->student?->full_name ?? 'Santri',
-                        'nis' => $w->student?->nis ?? '-',
-                        'kelas' => $w->student?->kelas?->nama_kelas ?? 'Asrama Pondok',
-                        'unit' => $w->student?->unit?->name ?? 'Ponpes Darel Iman',
-                        'kegiatan' => $tpl?->nama ?? 'Sholat Berjamaah',
-                        'kategori' => $isSunnah ? 'Sholat Sunnah' : 'Sholat Wajib',
-                        'lokasi' => $tpl?->location_name ?? 'Masjid Utama Pesantren',
-                        'waktu' => $w->attended_at ? Carbon::parse($w->attended_at)->format('d M Y H:i') : '-',
-                        'tanggal' => $w->attended_at ? Carbon::parse($w->attended_at)->format('d/m/Y') : '-',
-                        'raw_date' => $w->attended_at ? Carbon::parse($w->attended_at)->toDateString() : Carbon::today()->toDateString(),
-                        'jam' => $w->attended_at ? Carbon::parse($w->attended_at)->format('H:i') . ' WIB' : '-',
-                        'metode' => $w->method ? ucfirst($w->method) : 'Manual Musyrif',
-                        'verifikator' => $w->verifier?->name ?? 'Musyrif Asrama',
-                        'catatan' => $w->notes ?: 'Telah diverifikasi hadir tepat waktu di masjid asrama',
-                        'status' => str_contains($w->attendance_status, 'hadir') ? 'Hadir' : ucfirst(str_replace('_', ' ', $w->attendance_status)),
-                    ];
+                ->limit(300);
+
+            if ($unitFilterIds->isNotEmpty()) {
+                $rawMutabaahQuery->whereHas('session.template', function ($tq) use ($unitFilterIds) {
+                    $tq->whereIn('education_unit_id', $unitFilterIds)
+                       ->orWhereNull('education_unit_id');
                 });
+            }
+
+            $mutabaahLogs = $rawMutabaahQuery->get()
+                ->groupBy(function ($w) {
+                    $dateStr = $w->session?->session_date
+                        ? Carbon::parse($w->session->session_date)->toDateString()
+                        : ($w->attended_at ? Carbon::parse($w->attended_at)->toDateString() : Carbon::today()->toDateString());
+                    return $w->student_id . '|' . $dateStr;
+                })
+                ->map(function ($group, $groupKey) {
+                    [$studentId, $rawDate] = explode('|', $groupKey, 2);
+                    $first = $group->first();
+                    $latestAttended = $group->pluck('attended_at')->filter()->sortDesc()->first();
+
+                    $agendaItems = $group->map(function ($w) {
+                        $tpl = $w->session?->template;
+                        $isSunnah = $tpl?->obligation_type === 'sunnah' || $tpl?->category === 'shalat_sunnah';
+                        return [
+                            'id' => $w->id,
+                            'kegiatan' => $tpl?->nama ?? 'Sholat Berjamaah',
+                            'kategori' => $isSunnah ? 'Sholat Sunnah' : 'Sholat Wajib',
+                            'is_sunnah' => $isSunnah,
+                            'jam' => $w->attended_at ? Carbon::parse($w->attended_at)->format('H:i') : '-',
+                            'metode' => $w->method ? ucfirst($w->method) : 'Manual',
+                            'status' => str_contains($w->attendance_status, 'hadir')
+                                ? 'Hadir'
+                                : ucfirst(str_replace('_', ' ', $w->attendance_status)),
+                            'is_hadir' => str_contains($w->attendance_status, 'hadir'),
+                            'catatan' => $w->notes,
+                        ];
+                    })->unique('kegiatan')->values();
+
+                    $hadirCount = $agendaItems->where('is_hadir', true)->count();
+                    $totalCount = $agendaItems->count();
+                    $methods = $agendaItems->pluck('metode')->unique()->implode(', ');
+                    $kegiatanSummary = $agendaItems->pluck('kegiatan')->implode(', ');
+
+                    $hasWajib = $agendaItems->contains('is_sunnah', false);
+                    $hasSunnah = $agendaItems->contains('is_sunnah', true);
+                    $kategoriLabel = ($hasWajib && $hasSunnah)
+                        ? 'Wajib & Sunnah'
+                        : ($hasSunnah ? 'Sholat Sunnah' : 'Sholat Wajib');
+
+                    return [
+                        'id' => $studentId . '_' . $rawDate,
+                        'student_id' => $studentId,
+                        'santri' => $first->student?->full_name ?? 'Santri',
+                        'nis' => $first->student?->nis ?? '-',
+                        'kelas' => $first->student?->kelas?->nama_kelas ?? 'Asrama Pondok',
+                        'unit' => $first->student?->unit?->name ?? 'Ponpes Darel Iman',
+                        'kegiatan' => $kegiatanSummary ?: 'Sholat Berjamaah',
+                        'agenda_items' => $agendaItems->all(),
+                        'kategori' => $kategoriLabel,
+                        'lokasi' => $first->session?->template?->location_name ?? 'Masjid Utama Pesantren',
+                        'waktu' => $latestAttended
+                            ? Carbon::parse($latestAttended)->format('d M Y H:i')
+                            : Carbon::parse($rawDate)->format('d M Y'),
+                        'tanggal' => Carbon::parse($rawDate)->format('d/m/Y'),
+                        'raw_date' => $rawDate,
+                        'jam' => $latestAttended ? Carbon::parse($latestAttended)->format('H:i') . ' WIB' : '-',
+                        'metode' => $methods ?: 'Manual Musyrif',
+                        'verifikator' => $first->verifier?->name ?? 'Musyrif Asrama',
+                        'catatan' => "{$hadirCount} dari {$totalCount} agenda tercatat hadir",
+                        'status' => $hadirCount === $totalCount
+                            ? "Hadir ({$hadirCount}/{$totalCount})"
+                            : ($hadirCount > 0 ? "Sebagian ({$hadirCount}/{$totalCount})" : 'Tidak Hadir'),
+                    ];
+                })
+                ->values()
+                ->take(100)
+                ->all();
         }
 
-        // Charts: Worship Trend (7 Hari Terakhir) - 100% Dinamis dari Master Template & Data Database (Wajib & Sunnah)
-        $worshipTemplates = WorshipAttendanceTemplate::whereIn('category', ['shalat_wajib', 'shalat_sunnah'])
-            ->where('is_active', true)
+        // Charts: Worship Trend (7 Hari Terakhir) - Dinamis dari Master Template Unit & Data Database
+        $worshipTemplatesQuery = WorshipAttendanceTemplate::whereIn('category', ['shalat_wajib', 'shalat_sunnah'])
+            ->where('is_active', true);
+
+        if ($unitFilterIds->isNotEmpty()) {
+            $worshipTemplatesQuery->where(function ($q) use ($unitFilterIds) {
+                $q->whereIn('education_unit_id', $unitFilterIds)
+                  ->orWhereNull('education_unit_id');
+            });
+        }
+
+        $worshipTemplates = $worshipTemplatesQuery
             ->orderByRaw("CASE 
                 WHEN LOWER(COALESCE(prayer_name, '')) = 'tahajud' OR code = 'TAHAJUD_MALAM' THEN 1
                 WHEN LOWER(COALESCE(prayer_name, '')) = 'subuh' OR code = 'SUBUH_BERJAMAAH' THEN 2

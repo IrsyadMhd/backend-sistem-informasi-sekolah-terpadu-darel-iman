@@ -6,8 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\MutabaahDailyDetail;
 use App\Models\MutabaahDailyHeader;
 use App\Models\MutabaahSupervisorAssignment;
+use App\Models\MutabaahTemplate;
 use App\Models\MutabaahTemplateItem;
 use App\Models\Student;
+use App\Services\CalendarOperationalResolverService;
 use App\Services\MutabaahAssessmentService;
 use App\Services\MutabaahPortalService;
 use App\Services\TahfizhAchievementService;
@@ -23,6 +25,7 @@ class ParentWorshipInputController extends Controller
         private readonly MutabaahPortalService $portal,
         private readonly MutabaahAssessmentService $assessment,
         private readonly TahfizhAchievementService $tahfizh,
+        private readonly CalendarOperationalResolverService $calendarResolver,
     ) {}
 
     public function context(Request $request, string $studentId): JsonResponse
@@ -60,10 +63,12 @@ class ParentWorshipInputController extends Controller
                     'agenda_item_id' => $rule->agenda_item_id,
                     'code' => $rule->agendaItem?->code,
                     'name' => $rule->agendaItem?->name,
+                    'input_type' => $rule->agendaItem?->input_type?->value ?? (string) ($rule->agendaItem?->input_type ?? 'status'),
                     'location' => $rule->location,
                     'requires_verification' => $rule->requires_verification,
                     'status_value' => $statusVal,
                     'numeric_value' => $value?->numeric_value,
+                    'text_value' => $value?->text_value,
                     'notes' => $value?->notes,
                     'verification_status' => $value?->verification_status ?? 'pending',
                 ];
@@ -79,20 +84,50 @@ class ParentWorshipInputController extends Controller
             'date' => ['required', 'date', 'before_or_equal:today'], 'items' => ['required', 'array', 'min:1'],
             'items.*.agenda_item_id' => ['required', 'uuid', 'distinct', 'exists:mutabaah_agenda_items,id'],
             'items.*.status_value' => ['required', Rule::in(['good', 'less', 'not_done', 'na'])],
-            'items.*.numeric_value' => ['nullable', 'numeric', 'min:0'], 'items.*.notes' => ['nullable', 'string', 'max:500'],
+            'items.*.numeric_value' => ['nullable', 'numeric', 'min:0'],
+            'items.*.text_value' => ['nullable', 'string', 'max:500'],
+            'items.*.notes' => ['nullable', 'string', 'max:500'],
         ]);
         $rules = $this->assessment->parentRules($student, $data['date'])->keyBy('agenda_item_id');
-        foreach ($data['items'] as $item) abort_unless($rules->has($item['agenda_item_id']), 403, 'Aktivitas bukan tanggung jawab input orang tua pada tanggal ini.');
+        $programType = $this->assessment->resolveProgramType($student, $data['date']) ?? '';
+        $calendarContext = $this->calendarResolver->resolveForUnitAndDate(
+            $data['date'],
+            $student->educationUnit,
+            $programType,
+            $student
+        );
+        $isFullHomeDay = (bool) ($calendarContext['is_full_home'] ?? false);
+
+        $existingHeader = MutabaahDailyHeader::query()
+            ->where('student_id', $student->id)
+            ->whereDate('activity_date', $data['date'])
+            ->orderByRaw("CASE WHEN status IN ('parent_signed', 'finalized', 'parent_reviewed', 'follow_up') THEN 0 ELSE 1 END ASC")
+            ->orderByDesc('updated_at')
+            ->first();
 
         $period = $this->assessment->period($student, $data['date']);
         $assignment = MutabaahSupervisorAssignment::active()->byDate($data['date'])->where('education_unit_id', $student->unit_id)
-            ->where(fn ($q) => $q->whereNull('rombel_id')->orWhere('rombel_id', $student->kelas_id))->latest()->first();
+            ->where(fn ($q) => $q->whereNull('rombel_id')->orWhere('rombel_id', $student->kelas_id))->latest()->first()
+            ?? ($existingHeader?->supervisor_assignment_id ? MutabaahSupervisorAssignment::find($existingHeader->supervisor_assignment_id) : null)
+            ?? MutabaahSupervisorAssignment::where('education_unit_id', $student->unit_id)->first()
+            ?? MutabaahSupervisorAssignment::first();
         abort_unless($assignment, 422, 'Pembimbing Mutabaah aktif belum ditetapkan.');
-        $templateId = $period?->template_id ?: $assignment->template_id;
+
+        $templateId = $period?->template_id
+            ?: $existingHeader?->template_id
+            ?: $assignment->template_id
+            ?: MutabaahTemplate::where('education_unit_id', $student->unit_id)->where('is_active', true)->value('id')
+            ?: MutabaahTemplate::where('is_active', true)->orderByDesc('created_at')->value('id');
         abort_unless($templateId, 422, 'Template Mutabaah aktif belum ditetapkan.');
 
-        $header = DB::transaction(function () use ($request, $student, $data, $assignment, $templateId, $rules) {
-            $header = MutabaahDailyHeader::firstOrCreate(
+        foreach ($data['items'] as $item) {
+            if (! $rules->has($item['agenda_item_id']) && ! $isFullHomeDay) {
+                abort(403, 'Aktivitas bukan tanggung jawab input orang tua pada tanggal ini.');
+            }
+        }
+
+        $header = DB::transaction(function () use ($request, $student, $data, $assignment, $templateId, $rules, $existingHeader) {
+            $header = $existingHeader ?? MutabaahDailyHeader::firstOrCreate(
                 ['student_id' => $student->id, 'activity_date' => Carbon::parse($data['date'])->startOfDay(), 'template_id' => $templateId],
                 ['supervisor_assignment_id' => $assignment->id, 'education_unit_id' => $student->unit_id,
                     'rombel_id' => $student->kelas_id, 'academic_year_id' => $assignment->academic_year_id,
@@ -100,17 +135,30 @@ class ParentWorshipInputController extends Controller
                     'total_items' => MutabaahTemplateItem::where('template_id', $templateId)->where('is_active', true)->count(),
                     'created_by' => $request->user()->id, 'updated_by' => $request->user()->id]
             );
+            $effectiveTemplateId = $header->template_id ?: $templateId;
             abort_if($header->status->value !== 'draft', 409, 'Data sudah difinalisasi dan tidak dapat diubah orang tua.');
             foreach ($data['items'] as $value) {
-                $templateItem = MutabaahTemplateItem::where('template_id', $templateId)->where('agenda_item_id', $value['agenda_item_id'])->where('is_active', true)->first();
-                abort_unless($templateItem, 422, 'Aktivitas belum dimasukkan ke template aktif.');
+                $existingDetail = MutabaahDailyDetail::where('daily_header_id', $header->id)
+                    ->where('agenda_item_id', $value['agenda_item_id'])
+                    ->first();
+                $templateItemId = $existingDetail?->template_item_id
+                    ?? MutabaahTemplateItem::where('template_id', $effectiveTemplateId)
+                        ->where('agenda_item_id', $value['agenda_item_id'])
+                        ->where('is_active', true)
+                        ->value('id')
+                    ?? MutabaahTemplateItem::where('template_id', $effectiveTemplateId)
+                        ->where('agenda_item_id', $value['agenda_item_id'])
+                        ->value('id');
+                abort_unless($templateItemId, 422, 'Aktivitas belum dimasukkan ke template aktif.');
                 $rule = $rules->get($value['agenda_item_id']);
                 MutabaahDailyDetail::updateOrCreate(
-                    ['daily_header_id' => $header->id, 'template_item_id' => $templateItem->id],
+                    ['daily_header_id' => $header->id, 'template_item_id' => $templateItemId],
                     ['agenda_item_id' => $value['agenda_item_id'], 'status_value' => $value['status_value'],
-                        'numeric_value' => $value['numeric_value'] ?? null, 'notes' => $value['notes'] ?? null,
+                        'numeric_value' => $value['numeric_value'] ?? null,
+                        'text_value' => $value['text_value'] ?? null,
+                        'notes' => $value['notes'] ?? null,
                         'input_source' => 'parent', 'input_location' => 'home',
-                        'verification_status' => $rule->requires_verification ? 'pending' : 'not_required',
+                        'verification_status' => $rule?->requires_verification ? 'pending' : 'not_required',
                         'input_by' => $request->user()->id, 'input_at' => now()]
                 );
             }

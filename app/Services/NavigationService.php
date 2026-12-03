@@ -236,7 +236,8 @@ class NavigationService
         // Guru dilarang mengakses Master Jadwal, Presensi Gerbang, serta modul duplikat (Modul Ajar, Materi Master, Penugasan Master, Penilaian/Rapor Master).
         // Guru memusatkan KBM harian di Portal Guru (/portal-guru/workspace), sedangkan Kisi-kisi Ujian, Bank Soal, dan CBT Ujian tetap dapat diakses.
         if (in_array($menu->id, [
-                'akademik-jadwal', 'akademik-jadwal-ujian', 'presensi-gerbang', 'presensi-device',
+                'akademik-jadwal', 'akademik-jadwal-ujian', 'presensi-gerbang', 'presensi-device', 'presensi-kbm',
+                'keuangan-dompet-belanja', 'master-tata-tertib',
                 'lms-modul-ajar', 'lms-materi', 'lms-diskusi', 'lms-penugasan', 'lms-pengumpulan-tugas', 'lms-penilaian', 'lms-rapor',
             ], true)
             || in_array($menu->path, [
@@ -245,6 +246,10 @@ class NavigationService
                 '/dashboard/jadwal-pelajaran',
                 '/dashboard/rekap-absensi-gerbang',
                 '/dashboard/absensi-gerbang',
+                '/absensi/kbm',
+                '/dashboard/absensi/kbm',
+                '/dashboard/keuangan/dompet-belanja',
+                '/dashboard/tata-tertib',
                 '/dashboard/lms/modul-ajar',
                 '/dashboard/lms/materi',
                 '/dashboard/lms/diskusi',

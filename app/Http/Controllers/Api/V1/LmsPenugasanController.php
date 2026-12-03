@@ -195,12 +195,90 @@ class LmsPenugasanController extends Controller
         }
 
         $penugasan = $this->penugasanService->simpan($validated);
+        $penugasan->load(['modulAjar', 'guru', 'kelas', 'subject', 'semester', 'tahunAjaran', 'creator', 'pengumpulan']);
+        $this->notifyParentsAndStudentsOfNewAssignment($penugasan);
 
         return response()->json([
             'success' => true,
             'message' => 'Penugasan berhasil dibuat.',
-            'data' => new LmsPenugasanResource($penugasan->load(['modulAjar', 'guru', 'kelas', 'subject', 'semester', 'tahunAjaran', 'creator', 'pengumpulan'])),
+            'data' => new LmsPenugasanResource($penugasan),
         ], 201);
+    }
+
+    private function notifyParentsAndStudentsOfNewAssignment(LmsPenugasan $penugasan): void
+    {
+        try {
+            $kelasId = $penugasan->kelas_id;
+            if (! $kelasId) {
+                return;
+            }
+
+            $students = \App\Models\Student::active()
+                ->where(fn ($q) => $q->where('kelas_id', $kelasId)->orWhere('class_id', $kelasId))
+                ->get(['id', 'user_id', 'parent_id', 'full_name']);
+
+            if ($students->isEmpty()) {
+                return;
+            }
+
+            $studentIds = $students->pluck('id')->all();
+            $directParentIds = $students->pluck('parent_id')->filter()->unique()->all();
+
+            $directParentUserIds = ! empty($directParentIds)
+                ? \Illuminate\Support\Facades\DB::table('parents')
+                    ->whereIn('id', $directParentIds)
+                    ->whereNotNull('user_id')
+                    ->pluck('user_id')
+                : collect();
+
+            $pivotParentUserIds = \Illuminate\Support\Facades\DB::table('parent_students')
+                ->join('parents', 'parent_students.parent_id', '=', 'parents.id')
+                ->whereIn('parent_students.student_id', $studentIds)
+                ->whereNotNull('parents.user_id')
+                ->pluck('parents.user_id');
+
+            $studentUserIds = $students->pluck('user_id')->filter();
+            $recipientIds = $directParentUserIds
+                ->concat($pivotParentUserIds)
+                ->concat($studentUserIds)
+                ->map(fn ($id) => (string) $id)
+                ->unique()
+                ->filter();
+
+            if ($recipientIds->isEmpty()) {
+                return;
+            }
+
+            $subjectName = $penugasan->subject?->name ?? $penugasan->subject?->nama_mapel ?? 'Mata Pelajaran';
+            $className = $penugasan->kelas?->nama_kelas ?? $penugasan->kelas?->kode_kelas ?? 'Kelas';
+            $deadlineStr = $penugasan->deadline
+                ? \Carbon\Carbon::parse($penugasan->deadline)->format('d M Y')
+                : '-';
+            $isQuiz = ($penugasan->jenis_tugas ?? '') === 'quiz' || ($penugasan->jenis_soal ?? '') === 'quiz';
+            $labelJenis = $isQuiz ? 'Kuis Baru' : 'Tugas Baru';
+
+            $title = "{$labelJenis}: {$penugasan->judul}";
+            $body = "Mapel {$subjectName} ({$className}) — Batas pengumpulan: {$deadlineStr}.";
+
+            foreach ($recipientIds as $recipientUserId) {
+                \App\Models\Notification::deliver(
+                    userId: $recipientUserId,
+                    title: $title,
+                    body: $body,
+                    channel: 'assignment',
+                    metadata: [
+                        'type' => 'assignment_new',
+                        'assignment_id' => (string) $penugasan->id,
+                        'subject_name' => $subjectName,
+                        'class_id' => (string) $kelasId,
+                        'class_name' => $className,
+                        'deadline' => $penugasan->deadline ? (string) $penugasan->deadline : null,
+                    ]
+                );
+            }
+        } catch (\Throwable) {
+            // Jangan gagalkan pembuatan tugas jika pengiriman notifikasi bermasalah
+        }
     }
 
     public function show(Request $request, string $id): JsonResponse

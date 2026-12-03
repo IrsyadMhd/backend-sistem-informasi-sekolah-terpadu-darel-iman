@@ -165,6 +165,8 @@ class TataUsahaDashboardService
             ? \App\Models\PengumumanSekolah::where('status_aktif', true)->latest()->limit(6)->get()
             : collect([]);
 
+        $kbmLive = app(KbmLiveStatusService::class)->getLiveSummaryAndSessions($unitIds);
+
         return [
             'context' => [
                 'role' => 'Tata Usaha',
@@ -184,6 +186,7 @@ class TataUsahaDashboardService
             ],
             'kpis' => $kpis,
             'charts' => $charts,
+            'kbm_live' => $kbmLive,
             'recent_information' => $recentInformation,
             'tables' => [
                 'announcements' => $recentInformation,

@@ -8,6 +8,7 @@ use App\Models\AcademicYear;
 use App\Models\ClassSchedule;
 use App\Models\Employee;
 use App\Models\Kelas;
+use App\Models\MasterKurikulum;
 use App\Models\Semester;
 use App\Models\Subject;
 use App\Models\User;
@@ -34,6 +35,7 @@ class ScheduleController extends Controller
             'kelas',       // tbl_kelas (primer)
             'schoolClass', // classes (legacy)
             'employee',    // employees (primer)
+            'employees',   // multi-guru (utama + pendamping)
             'teacher',     // teachers (legacy)
             'subject',
             'academicYear',
@@ -77,7 +79,11 @@ class ScheduleController extends Controller
         }
 
         if ($request->filled('employee_id')) {
-            $query->where('employee_id', $request->query('employee_id'));
+            $empId = $request->query('employee_id');
+            $query->where(function ($q) use ($empId) {
+                $q->where('employee_id', $empId)
+                    ->orWhereHas('employees', fn ($eq) => $eq->where('employees.id', $empId));
+            });
         }
 
         if ($request->filled('teacher_id')) {
@@ -101,6 +107,7 @@ class ScheduleController extends Controller
             $query->where(function ($subQuery) use ($search) {
                 $subQuery
                     ->whereHas('employee', fn ($q) => $q->where('nama_lengkap', 'ilike', "%{$search}%"))
+                    ->orWhereHas('employees', fn ($q) => $q->where('nama_lengkap', 'ilike', "%{$search}%"))
                     ->orWhereHas('teacher', fn ($q) => $q->where('full_name', 'ilike', "%{$search}%"))
                     ->orWhereHas('subject', fn ($q) => $q
                         ->where('name', 'ilike', "%{$search}%")
@@ -236,7 +243,11 @@ class ScheduleController extends Controller
         }
 
         if ($request->filled('employee_id')) {
-            $query->where('employee_id', $request->query('employee_id'));
+            $empId = $request->query('employee_id');
+            $query->where(function ($q) use ($empId) {
+                $q->where('employee_id', $empId)
+                    ->orWhereHas('employees', fn ($eq) => $eq->where('employees.id', $empId));
+            });
         }
 
         if ($request->filled('teacher_id')) {
@@ -264,6 +275,7 @@ class ScheduleController extends Controller
             $query->where(function ($subQuery) use ($search) {
                 $subQuery
                     ->whereHas('employee', fn ($q) => $q->where('nama_lengkap', 'ilike', "%{$search}%"))
+                    ->orWhereHas('employees', fn ($q) => $q->where('nama_lengkap', 'ilike', "%{$search}%"))
                     ->orWhereHas('teacher', fn ($q) => $q->where('full_name', 'ilike', "%{$search}%"))
                     ->orWhereHas('subject', fn ($q) => $q
                         ->where('name', 'ilike', "%{$search}%")
@@ -368,11 +380,20 @@ class ScheduleController extends Controller
                 return $g;
             });
 
+        $activeKurikulums = MasterKurikulum::query()
+            ->where('status', true)
+            ->when(!empty($unitIds), fn (Builder $query) => $query->whereIn('unit_pendidikan_id', $unitIds))
+            ->get(['id', 'unit_pendidikan_id', 'tahun_ajaran_id', 'nama_kurikulum', 'kode_kurikulum']);
+
+        $activeKurikulumIds = $activeKurikulums->pluck('id')->all();
+
         $subjects = Subject::query()
             ->when(!empty($unitIds), fn (Builder $query) => $query->whereIn('unit_pendidikan_id', $unitIds))
+            ->when(!empty($activeKurikulumIds), fn (Builder $query) => $query->whereIn('kurikulum_id', $activeKurikulumIds))
             ->where(fn ($q) => $q->where('status', true)->orWhereNull('status'))
+            ->with(['kurikulum:id,nama_kurikulum,kode_kurikulum,tahun_ajaran_id,status'])
             ->orderByRaw('COALESCE(nama_mapel, name)')
-            ->get(['id', 'nama_mapel', 'name', 'kode_mapel', 'code', 'unit_pendidikan_id'])
+            ->get(['id', 'nama_mapel', 'name', 'kode_mapel', 'code', 'unit_pendidikan_id', 'kurikulum_id', 'kategori', 'kelompok_mapel'])
             ->map(function ($m) use ($subjectToGurus) {
                 $m->guru_ids = $subjectToGurus[$m->id] ?? [];
                 return $m;
@@ -382,6 +403,7 @@ class ScheduleController extends Controller
             'status' => 'success',
             'message' => 'Opsi jadwal pelajaran berhasil diambil.',
             'data' => [
+                'kurikulum_aktif' => $activeKurikulums,
                 'kelas' => Kelas::query()
                     ->when(!empty($unitIds), fn (Builder $query) => $query->whereIn('unit_pendidikan_id', $unitIds))
                     ->with(['unitPendidikan:id,name', 'tahunAjaran:id,name', 'semester:id,name'])
@@ -423,6 +445,8 @@ class ScheduleController extends Controller
             'kelas_id' => 'nullable|uuid|exists:tbl_kelas,id',
             'class_id' => 'nullable|uuid|exists:classes,id',
             'employee_id' => 'nullable|uuid|exists:employees,id',
+            'employee_ids' => 'nullable|array',
+            'employee_ids.*' => 'uuid|exists:employees,id',
             'teacher_id' => 'nullable|uuid|exists:teachers,id',
             'subject_id' => $activityType === 'kbm' ? 'required|uuid|exists:subjects,id' : 'nullable|uuid|exists:subjects,id',
             'classroom_id' => 'nullable|uuid|exists:classrooms,id',
@@ -446,6 +470,12 @@ class ScheduleController extends Controller
             ], 422);
         }
 
+        $teacherIds = $this->extractTeacherIds($validated);
+        if (! empty($teacherIds)) {
+            $validated['employee_id'] = $teacherIds[0];
+        }
+        unset($validated['employee_ids']);
+
         if ($activityType === 'kbm' && empty($validated['employee_id']) && empty($validated['teacher_id'])) {
             return response()->json([
                 'status' => 'error',
@@ -453,16 +483,22 @@ class ScheduleController extends Controller
             ], 422);
         }
 
-        $this->ensureScheduleContext($validated, $request->user());
-        $this->ensureNoConflict($validated);
+        $contextData = array_merge($validated, ['employee_ids' => $teacherIds]);
+        $this->ensureScheduleContext($contextData, $request->user());
+        $this->ensureNoConflict($contextData);
         $validated['created_by'] = Auth::id();
 
-        $schedule = ClassSchedule::create($validated);
+        $schedule = DB::transaction(function () use ($validated, $teacherIds) {
+            $item = ClassSchedule::create($validated);
+            $this->syncScheduleTeachers($item, $teacherIds);
+
+            return $item;
+        });
 
         return response()->json([
             'status' => 'success',
             'message' => 'Jadwal pelajaran berhasil ditambahkan.',
-            'data' => $schedule->load(['kelas', 'employee', 'subject', 'semester']),
+            'data' => $schedule->load(['kelas', 'employee', 'employees', 'subject', 'semester']),
         ], 201);
     }
 
@@ -470,7 +506,7 @@ class ScheduleController extends Controller
     {
         $this->authorizeView(request()->user());
         $schedule = $this->scopedQuery(request()->user())->with([
-            'kelas', 'schoolClass', 'employee', 'teacher',
+            'kelas', 'schoolClass', 'employee', 'employees', 'teacher',
             'subject', 'classroom', 'academicYear', 'semester',
         ])->find($id);
 
@@ -498,6 +534,8 @@ class ScheduleController extends Controller
             'kelas_id' => 'nullable|uuid|exists:tbl_kelas,id',
             'class_id' => 'nullable|uuid|exists:classes,id',
             'employee_id' => 'nullable|uuid|exists:employees,id',
+            'employee_ids' => 'nullable|array',
+            'employee_ids.*' => 'uuid|exists:employees,id',
             'teacher_id' => 'nullable|uuid|exists:teachers,id',
             'subject_id' => 'nullable|uuid|exists:subjects,id',
             'classroom_id' => 'nullable|uuid|exists:classrooms,id',
@@ -511,10 +549,20 @@ class ScheduleController extends Controller
             'metadata' => 'nullable|array',
         ]);
 
+        $hasTeacherPayload = array_key_exists('employee_ids', $validated) || array_key_exists('employee_id', $validated);
+        $teacherIds = $hasTeacherPayload
+            ? $this->extractTeacherIds($validated)
+            : $schedule->employees()->pluck('employees.id')->all();
+
+        if ($hasTeacherPayload) {
+            $validated['employee_id'] = $teacherIds[0] ?? null;
+        }
+        unset($validated['employee_ids']);
+
         $merged = array_merge($schedule->only([
             'kelas_id', 'class_id', 'employee_id', 'teacher_id', 'academic_year_id',
-            'semester_id', 'day_of_week', 'time_start', 'time_end', 'activity_type', 'activity_name',
-        ]), $validated);
+            'semester_id', 'day_of_week', 'time_start', 'time_end', 'activity_type', 'activity_name', 'subject_id',
+        ]), $validated, ['employee_ids' => $teacherIds]);
 
         if ($activityType === 'kbm' && empty($merged['employee_id']) && empty($merged['teacher_id'])) {
             return response()->json([
@@ -526,12 +574,18 @@ class ScheduleController extends Controller
         $this->ensureScheduleContext($merged, $request->user());
         $this->ensureNoConflict($merged, $schedule->id);
         $validated['updated_by'] = Auth::id();
-        $schedule->update($validated);
+
+        DB::transaction(function () use ($schedule, $validated, $hasTeacherPayload, $teacherIds) {
+            $schedule->update($validated);
+            if ($hasTeacherPayload) {
+                $this->syncScheduleTeachers($schedule, $teacherIds);
+            }
+        });
 
         return response()->json([
             'status' => 'success',
             'message' => 'Jadwal berhasil diperbarui.',
-            'data' => $schedule->fresh(['kelas', 'employee', 'subject']),
+            'data' => $schedule->fresh(['kelas', 'employee', 'employees', 'subject']),
         ]);
     }
 
@@ -726,6 +780,8 @@ class ScheduleController extends Controller
             'time_start' => 'required',
             'time_end' => 'required|after:time_start',
             'employee_id' => 'nullable|uuid',
+            'employee_ids' => 'nullable|array',
+            'employee_ids.*' => 'uuid',
             'teacher_id' => 'nullable|uuid',
             'kelas_id' => 'nullable|uuid',
             'class_id' => 'nullable|uuid',
@@ -760,22 +816,28 @@ class ScheduleController extends Controller
             ->where('time_end', '>', $startTime)
             ->when($ignoreId, fn ($q) => $q->where('id', '!=', $ignoreId));
 
-        // 1. Cek Bentrok Guru (Employee / Teacher)
+        // 1. Cek Bentrok Guru (Employee / Teacher — mendukung multi-guru pengampu)
         // Catatan: Jika jadwal yang diuji ATAU jadwal yang ditemukan adalah kegiatan non-kbm/rutin bersama (misal pendampingan asrama),
         // maka multi-kelas oleh satu pembina/musyrif tidak dianggap bentrok KBM kecuali keduanya merupakan KBM resmi.
-        $teacherId = $data['employee_id'] ?? $data['teacher_id'] ?? null;
+        $teacherIds = $this->extractTeacherIds($data);
+        $legacyTeacherId = $data['teacher_id'] ?? null;
         $isKbmSchedule = ($data['activity_type'] ?? 'kbm') === 'kbm';
-        if ($teacherId) {
+        if (! empty($teacherIds) || $legacyTeacherId) {
             $teacherCollisions = $baseQuery()
-                ->where(function ($q) use ($teacherId) {
-                    $q->where('employee_id', $teacherId)
-                      ->orWhere('teacher_id', $teacherId);
+                ->where(function ($q) use ($teacherIds, $legacyTeacherId) {
+                    if (! empty($teacherIds)) {
+                        $q->whereIn('employee_id', $teacherIds)
+                            ->orWhereHas('employees', fn ($eq) => $eq->whereIn('employees.id', $teacherIds));
+                    }
+                    if ($legacyTeacherId) {
+                        $q->orWhere('teacher_id', $legacyTeacherId);
+                    }
                 })
                 ->when(! $isKbmSchedule, function ($q) {
                     // Jika jadwal yang diinput/diedit adalah non-kbm/kegiatan/rutin, hanya bentrok jika guru punya KBM mengajar aktif di jam tersebut
                     $q->where('activity_type', 'kbm');
                 })
-                ->with(['kelas', 'subject', 'employee'])
+                ->with(['kelas', 'subject', 'employee', 'employees'])
                 ->get();
 
             foreach ($teacherCollisions as $tc) {
@@ -784,7 +846,10 @@ class ScheduleController extends Controller
                     continue;
                 }
 
-                $teacherName = $tc->employee?->nama_lengkap ?? 'Guru bersangkutan';
+                $matchedTeachers = $tc->employees->whereIn('id', $teacherIds);
+                $teacherName = $matchedTeachers->isNotEmpty()
+                    ? $matchedTeachers->pluck('nama_lengkap')->implode(', ')
+                    : ($tc->employee?->nama_lengkap ?? 'Guru bersangkutan');
                 $kelasName = $tc->kelas?->nama_kelas ?? 'Kelas lain';
                 $mapelName = $tc->subject?->name ?? $tc->subject?->nama_mapel ?? ($tc->activity_name ?: 'Mata pelajaran');
 
@@ -947,11 +1012,48 @@ class ScheduleController extends Controller
         if (! $this->canAccessAllUnits($user) && $this->isGuruRole($user)) {
             $employee = Employee::query()->where('user_id', $user->id)->first();
             if ($employee) {
-                $query->where('employee_id', $employee->id);
+                $query->where(function ($q) use ($employee) {
+                    $q->where('employee_id', $employee->id)
+                        ->orWhereHas('employees', fn ($eq) => $eq->where('employees.id', $employee->id));
+                });
             }
         }
 
         return $query;
+    }
+
+    private function extractTeacherIds(array $data): array
+    {
+        $ids = [];
+        if (! empty($data['employee_ids']) && is_array($data['employee_ids'])) {
+            foreach ($data['employee_ids'] as $id) {
+                if (! empty($id) && is_string($id)) {
+                    $ids[] = $id;
+                }
+            }
+        }
+        if (! empty($data['employee_id']) && is_string($data['employee_id'])) {
+            array_unshift($ids, $data['employee_id']);
+        }
+
+        // Jika employee_ids dikirim eksplisit, jadikan urutannya sebagai prioritas utama
+        if (! empty($data['employee_ids']) && is_array($data['employee_ids'])) {
+            $ordered = array_values(array_unique(array_filter($data['employee_ids'], fn ($v) => is_string($v) && $v !== '')));
+            if (! empty($ordered)) {
+                return $ordered;
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    private function syncScheduleTeachers(ClassSchedule $schedule, array $teacherIds): void
+    {
+        $syncData = [];
+        foreach (array_values($teacherIds) as $index => $empId) {
+            $syncData[$empId] = ['is_primary' => $index === 0];
+        }
+        $schedule->employees()->sync($syncData);
     }
 
     private function isGuruRole(User $user): bool
@@ -1069,20 +1171,40 @@ class ScheduleController extends Controller
                 }
             }
 
-            if (! empty($data['employee_id'])) {
+            $teacherIds = $this->extractTeacherIds($data);
+            if (! empty($teacherIds)) {
+                $validCount = Employee::query()->whereIn('id', $teacherIds)->count();
                 abort_unless(
-                    Employee::query()->whereKey($data['employee_id'])->exists(),
+                    $validCount === count($teacherIds),
                     422,
                     'Guru pengampu tidak ditemukan atau tidak valid.'
                 );
             }
 
             if (! empty($data['subject_id'])) {
+                $subject = Subject::query()->find($data['subject_id']);
                 abort_unless(
-                    Subject::query()->whereKey($data['subject_id'])->exists(),
+                    $subject !== null,
                     422,
                     'Mata pelajaran tidak ditemukan atau tidak valid.'
                 );
+                abort_unless(
+                    (string) $subject->unit_pendidikan_id === (string) $kelas->unit_pendidikan_id,
+                    422,
+                    'Mata pelajaran tidak sesuai dengan unit pendidikan kelas yang dipilih.'
+                );
+                if (! empty($subject->kurikulum_id)) {
+                    $kurikulumValid = MasterKurikulum::query()
+                        ->whereKey($subject->kurikulum_id)
+                        ->where('unit_pendidikan_id', $kelas->unit_pendidikan_id)
+                        ->where('status', true)
+                        ->exists();
+                    abort_unless(
+                        $kurikulumValid,
+                        422,
+                        'Mata pelajaran tidak termasuk dalam kurikulum aktif unit pendidikan ini.'
+                    );
+                }
             }
         }
     }

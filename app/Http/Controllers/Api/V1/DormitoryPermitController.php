@@ -4,10 +4,13 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\DormitoryPermit;
+use App\Models\Employee;
 use App\Models\ParentModel;
 use App\Models\Student;
 use App\Services\AccessScopeService;
 use App\Services\CodeGeneratorService;
+use App\Services\ParentStudentNotificationService;
+use App\Services\RealtimeBroadcastService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -18,6 +21,47 @@ class DormitoryPermitController extends Controller
     public function __construct(
         protected AccessScopeService $accessScope,
     ) {}
+
+    protected function broadcastPermitActivity(DormitoryPermit $permit, string $action = 'issued'): void
+    {
+        if (! $permit->student_id) {
+            return;
+        }
+        try {
+            $nowWib = now('Asia/Jakarta');
+            $isKegiatanLuar = $permit->permit_type === 'kegiatan_luar';
+            $isReturned = $action === 'returned';
+            $isDeparted = $action === 'checkout' || $action === 'emergency';
+
+            $title = $isKegiatanLuar
+                ? ($permit->destination ?: 'Kegiatan di Luar Asrama')
+                : ($isReturned
+                    ? 'Santri kembali ke asrama'
+                    : ($isDeparted ? 'Santri izin keluar asrama' : 'Surat izin asrama diterbitkan'));
+
+            $subtitle = $permit->destination
+                ? ('Tujuan: ' . $permit->destination . ($permit->permit_number ? " ({$permit->permit_number})" : ''))
+                : 'Aktivitas perizinan asrama tercatat.';
+
+            app(RealtimeBroadcastService::class)->broadcastStudentActivity((string) $permit->student_id, [
+                'id' => ($isKegiatanLuar ? 'outside-act-' : 'dorm-permit-') . $permit->id,
+                'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                'type' => $isKegiatanLuar ? 'kegiatan_luar' : 'perizinan_asrama',
+                'title' => $title,
+                'subtitle' => $subtitle,
+                'date_label' => 'Hari ini',
+                'time_label' => $nowWib->format('H:i'),
+                'is_past' => false,
+                'badge_label' => $isKegiatanLuar ? 'Kegiatan Luar' : ($isReturned ? 'Kembali' : ($isDeparted ? 'Keluar' : 'Disetujui')),
+                'badge_type' => $isReturned ? 'green' : ($isKegiatanLuar ? 'blue' : 'amber'),
+                'icon' => $isKegiatanLuar ? 'account-tie' : 'home-account',
+                'icon_bg' => $isKegiatanLuar ? '#ECFDF5' : '#EFF6FF',
+                'icon_color' => $isKegiatanLuar ? '#059669' : '#0284C7',
+                'screen' => 'Perizinan',
+                'verifier_role' => 'Musyrif / Wali Asrama',
+            ]);
+        } catch (\Throwable) {}
+    }
 
     /**
      * Assert that the authenticated user has access to this permit's unit.
@@ -167,19 +211,130 @@ class DormitoryPermitController extends Controller
     }
 
     /**
+     * Tentukan hak pilih Penanggung Jawab (Musyrif / Guru) berdasarkan role user:
+     * - all_units: Super Admin, Admin, Operator, Pengurus Yayasan, Divisi Pendidikan
+     * - unit_only: Kepala Sekolah, Tata Usaha
+     * - self_locked: Musyrif / Guru yang bersangkutan
+     */
+    protected function resolvePicSelectionPolicy($user): array
+    {
+        if (! $user) {
+            return ['mode' => 'self_locked', 'can_select' => false, 'unit_ids' => []];
+        }
+
+        $roleNames = $user->roles->pluck('name')->map(fn ($r) => strtolower(trim((string) $r)))->toArray();
+        $globalRoles = [
+            'super admin', 'super_admin', 'admin', 'operator',
+            'pengurus yayasan', 'pengurus_yayasan', 'ketua yayasan', 'sekretaris yayasan', 'bendahara yayasan', 'pengurus',
+            'divisi pendidikan', 'divisi_pendidikan', 'kepala divisi', 'kadiv pendidikan',
+        ];
+        $unitLeadershipRoles = [
+            'kepala sekolah', 'kepala_sekolah', 'kepalasekolah', 'kepsek',
+            'tata usaha', 'tata_usaha', 'tu', 'wakil kepala', 'waka',
+        ];
+
+        $isGlobal = $this->accessScope->hasGlobalScope($user)
+            || collect($roleNames)->contains(fn ($r) => in_array($r, $globalRoles, true));
+        if ($isGlobal) {
+            return ['mode' => 'all_units', 'can_select' => true, 'unit_ids' => []];
+        }
+
+        $isUnitLeader = collect($roleNames)->contains(fn ($r) => in_array($r, $unitLeadershipRoles, true));
+        if ($isUnitLeader) {
+            $unitIds = $this->accessScope->accessibleEducationUnits($user)->pluck('id')->filter()->values()->all();
+            if (empty($unitIds) && $user->employee?->unit_id) {
+                $unitIds = [$user->employee->unit_id];
+            }
+            return ['mode' => 'unit_only', 'can_select' => true, 'unit_ids' => $unitIds];
+        }
+
+        return ['mode' => 'self_locked', 'can_select' => false, 'unit_ids' => []];
+    }
+
+    /**
+     * Daftar pilihan Penanggung Jawab (Musyrif / Guru) sesuai role user yang login.
+     */
+    public function picOptions(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $policy = $this->resolvePicSelectionPolicy($user);
+        $selfEmp = $user?->employee;
+        $selfName = $selfEmp?->nama_lengkap ?? $selfEmp?->full_name ?? $user?->name ?? 'Musyrif / Guru';
+
+        if (! $policy['can_select']) {
+            return response()->json([
+                'status' => 'success',
+                'mode' => 'self_locked',
+                'can_select' => false,
+                'default_employee' => [
+                    'id' => $selfEmp?->id,
+                    'full_name' => $selfName,
+                    'education_unit_id' => $selfEmp?->unit_id,
+                    'unit_name' => $selfEmp?->educationUnit?->name,
+                ],
+                'data' => $selfEmp ? [[
+                    'id' => $selfEmp->id,
+                    'full_name' => $selfName,
+                    'education_unit_id' => $selfEmp->unit_id,
+                    'unit_name' => $selfEmp->educationUnit?->name,
+                ]] : [],
+            ]);
+        }
+
+        $query = Employee::query()
+            ->with(['educationUnit:id,name'])
+            ->whereRaw("LOWER(COALESCE(status, 'aktif')) IN ('aktif', 'active')");
+
+        if ($policy['mode'] === 'unit_only') {
+            if (! empty($policy['unit_ids'])) {
+                $query->whereIn('unit_id', $policy['unit_ids']);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        }
+
+        $employees = $query->orderBy('nama_lengkap')->get()->map(fn ($e) => [
+            'id' => $e->id,
+            'full_name' => $e->nama_lengkap ?? $e->full_name ?? '-',
+            'education_unit_id' => $e->unit_id,
+            'unit_name' => $e->educationUnit?->name,
+            'jabatan' => $e->status_pegawai ?? null,
+        ])->values();
+
+        return response()->json([
+            'status' => 'success',
+            'mode' => $policy['mode'],
+            'can_select' => true,
+            'default_employee' => $selfEmp ? [
+                'id' => $selfEmp->id,
+                'full_name' => $selfName,
+                'education_unit_id' => $selfEmp->unit_id,
+                'unit_name' => $selfEmp->educationUnit?->name,
+            ] : null,
+            'data' => $employees,
+        ]);
+    }
+
+    /**
      * Create a new permit for a student (Musyrif / Staff View)
      */
     public function store(Request $request): JsonResponse
     {
+        $isKegiatanLuar = $request->input('permit_type') === 'kegiatan_luar';
+
         $validated = $request->validate([
-            'student_id' => 'required|uuid|exists:students,id',
-            'permit_type' => 'required|string|in:pulang_terjadwal,sakit_berobat,pesiar_mingguan,kunjungan_ortu,pulang_berkala,izin_khusus',
+            'student_id' => 'nullable|uuid|exists:students,id',
+            'student_ids' => 'nullable|array|min:1',
+            'student_ids.*' => 'uuid|exists:students,id',
+            'permit_type' => 'required|string|in:pulang_terjadwal,sakit_berobat,pesiar_mingguan,kunjungan_ortu,pulang_berkala,izin_khusus,libur_semester,kegiatan_luar',
             'destination' => 'nullable|string|max:255',
             'scheduled_departure_at' => 'required|date',
             'scheduled_return_at' => 'required|date|after:scheduled_departure_at',
-            'guardian_name' => 'required|string|max:150',
-            'guardian_phone' => 'required|string|max:30',
+            'guardian_name' => ($isKegiatanLuar ? 'nullable' : 'required') . '|string|max:150',
+            'guardian_phone' => ($isKegiatanLuar ? 'nullable' : 'required') . '|string|max:30',
             'guardian_relation' => 'nullable|string|max:50',
+            'pic_employee_id' => 'nullable|uuid|exists:employees,id',
+            'pic_name' => 'nullable|string|max:150',
             'notes' => 'nullable|string',
             'is_emergency' => 'nullable|boolean',
             'medical_complaint' => 'nullable|string|max:500',
@@ -187,51 +342,146 @@ class DormitoryPermitController extends Controller
             'medical_escort_name' => 'nullable|string|max:150',
         ]);
 
-        $student = Student::findOrFail($validated['student_id']);
-        $studentUnitId = $student->unit_id ?: $student->kelas?->unit_pendidikan_id;
+        $targetStudentIds = collect($validated['student_ids'] ?? [])
+            ->push($validated['student_id'] ?? null)
+            ->filter()
+            ->unique()
+            ->values();
 
-        $user = $request->user();
-        if ($user && ! $this->accessScope->hasGlobalScope($user)) {
-            $accessibleUnitIds = $this->accessScope->accessibleEducationUnits($user)->pluck('id');
-            abort_unless(
-                $accessibleUnitIds->contains($studentUnitId),
-                403,
-                'Akses ditolak: Santri berada di luar unit pendidikan Anda.'
-            );
+        if ($targetStudentIds->isEmpty()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Pilih minimal satu santri.',
+            ], 422);
         }
 
-        $permitNumber = CodeGeneratorService::generate('permit_number', $studentUnitId);
+        $user = $request->user();
+        $studentsList = Student::whereIn('id', $targetStudentIds)->get()->keyBy('id');
+
+        if ($user && ! $this->accessScope->hasGlobalScope($user)) {
+            $accessibleUnitIds = $this->accessScope->accessibleEducationUnits($user)->pluck('id');
+            foreach ($targetStudentIds as $sid) {
+                $st = $studentsList->get($sid);
+                $stUnitId = $st?->unit_id ?: $st?->kelas?->unit_pendidikan_id;
+                abort_unless(
+                    $st && $accessibleUnitIds->contains($stUnitId),
+                    403,
+                    'Akses ditolak: Salah satu santri berada di luar unit pendidikan Anda.'
+                );
+            }
+        }
+
+        // Enforce aturan Penanggung Jawab (Musyrif / Guru) sesuai role
+        $picPolicy = $this->resolvePicSelectionPolicy($user);
+        $selfEmp = $user?->employee;
+        $selfName = $selfEmp?->nama_lengkap ?? $selfEmp?->full_name ?? $user?->name ?? 'Musyrif / Guru';
+        $picEmployeeId = $selfEmp?->id;
+        $picName = $selfName;
+
+        if ($picPolicy['can_select']) {
+            if (! empty($validated['pic_employee_id'])) {
+                $chosenEmp = Employee::find($validated['pic_employee_id']);
+                if ($chosenEmp) {
+                    if ($picPolicy['mode'] === 'unit_only' && ! empty($picPolicy['unit_ids'])) {
+                        abort_unless(
+                            in_array($chosenEmp->unit_id, $picPolicy['unit_ids'], true),
+                            403,
+                            'Penanggung jawab harus berasal dari guru/musyrif unit pendidikan Anda.'
+                        );
+                    }
+                    $picEmployeeId = $chosenEmp->id;
+                    $picName = $chosenEmp->nama_lengkap ?? $chosenEmp->full_name ?? $selfName;
+                }
+            } elseif (! empty($validated['pic_name'])) {
+                $picName = trim((string) $validated['pic_name']);
+            }
+        }
+
         $isMedical = $validated['permit_type'] === 'sakit_berobat' || ! empty($validated['is_emergency']);
 
-        $permit = DormitoryPermit::create([
-            'id' => (string) Str::uuid(),
-            'student_id' => $student->id,
-            'unit_pendidikan_id' => $studentUnitId,
-            'permit_number' => $permitNumber,
-            'permit_type' => $validated['permit_type'],
-            'destination' => $validated['destination'] ?? ($isMedical ? 'Fasilitas Kesehatan / Rumah' : 'Rumah Orang Tua'),
-            'scheduled_departure_at' => $validated['scheduled_departure_at'],
-            'scheduled_return_at' => $validated['scheduled_return_at'],
-            'original_scheduled_return_at' => $validated['scheduled_return_at'],
-            'guardian_name' => $validated['guardian_name'],
-            'guardian_phone' => $validated['guardian_phone'],
-            'guardian_relation' => $validated['guardian_relation'] ?? 'Orang Tua',
-            'status' => 'disetujui',
-            'presence_status' => 'di_pondok',
-            'deadline_status' => 'on_time',
-            'return_status' => 'belum_kembali',
-            'is_emergency' => (bool) ($validated['is_emergency'] ?? false),
-            'medical_complaint' => $validated['medical_complaint'] ?? null,
-            'medical_destination' => $validated['medical_destination'] ?? null,
-            'medical_escort_name' => $validated['medical_escort_name'] ?? null,
-            'notes' => $validated['notes'] ?? null,
-            'approved_by_musyrif_id' => $request->user()?->employee?->id,
-        ]);
+        $createdPermits = \Illuminate\Support\Facades\DB::transaction(function () use (
+            $targetStudentIds,
+            $studentsList,
+            $validated,
+            $isKegiatanLuar,
+            $isMedical,
+            $picEmployeeId,
+            $picName,
+            $selfEmp,
+            $request
+        ) {
+            $items = collect();
+            foreach ($targetStudentIds as $sid) {
+                $student = $studentsList->get($sid);
+                $studentUnitId = $student->unit_id ?: $student->kelas?->unit_pendidikan_id;
+                $permitNumber = CodeGeneratorService::generate('permit_number', $studentUnitId);
+
+                $depAtJakarta = Carbon::parse($validated['scheduled_departure_at'])->timezone('Asia/Jakarta');
+                $retAtJakarta = Carbon::parse($validated['scheduled_return_at'])->timezone('Asia/Jakarta');
+
+                $permit = DormitoryPermit::create([
+                    'id' => (string) Str::uuid(),
+                    'student_id' => $student->id,
+                    'unit_pendidikan_id' => $studentUnitId,
+                    'permit_number' => $permitNumber,
+                    'permit_type' => $validated['permit_type'],
+                    'destination' => $validated['destination'] ?? ($isKegiatanLuar ? 'Kegiatan di Luar Asrama' : ($isMedical ? 'Fasilitas Kesehatan / Rumah' : 'Rumah Orang Tua')),
+                    'scheduled_departure_at' => $depAtJakarta,
+                    'scheduled_return_at' => $retAtJakarta,
+                    'original_scheduled_return_at' => $retAtJakarta,
+                    'guardian_name' => $validated['guardian_name'] ?? ($isKegiatanLuar ? $picName : '-'),
+                    'guardian_phone' => $validated['guardian_phone'] ?? ($isKegiatanLuar ? ($selfEmp?->no_hp ?? '-') : '-'),
+                    'guardian_relation' => $validated['guardian_relation'] ?? ($isKegiatanLuar ? 'Penanggung Jawab' : 'Orang Tua'),
+                    'status' => 'disetujui',
+                    'presence_status' => 'di_pondok',
+                    'deadline_status' => 'on_time',
+                    'return_status' => 'belum_kembali',
+                    'is_emergency' => (bool) ($validated['is_emergency'] ?? false),
+                    'medical_complaint' => $validated['medical_complaint'] ?? null,
+                    'medical_destination' => $validated['medical_destination'] ?? null,
+                    'medical_escort_name' => $validated['medical_escort_name'] ?? null,
+                    'notes' => $validated['notes'] ?? null,
+                    'approved_by_musyrif_id' => $request->user()?->employee?->id,
+                    'pic_employee_id' => $picEmployeeId,
+                    'pic_name' => $picName,
+                ]);
+                $items->push($permit->load(['student', 'educationUnit', 'picEmployee']));
+            }
+            return $items;
+        });
+
+        $firstPermit = $createdPermits->first();
+        $count = $createdPermits->count();
+        foreach ($createdPermits as $createdPermit) {
+            $this->broadcastPermitActivity($createdPermit, 'issued');
+            if ($createdPermit->student_id) {
+                $isLuar = $createdPermit->permit_type === 'kegiatan_luar';
+                app(ParentStudentNotificationService::class)->notifyForStudent(
+                    studentId: (string) $createdPermit->student_id,
+                    title: $isLuar ? 'Kegiatan Luar Asrama Santri' : 'Surat Izin Asrama Diterbitkan',
+                    body: ($createdPermit->student?->full_name ?? 'Ananda')
+                        . ($isLuar ? ' terjadwal mengikuti kegiatan: ' : ' mendapatkan izin asrama menuju ')
+                        . ($createdPermit->destination ?: 'tujuan terjadwal')
+                        . " ({$createdPermit->permit_number}).",
+                    channel: 'dormitory_permit',
+                    metadata: ['type' => $isLuar ? 'kegiatan_luar' : 'dormitory_permit_issued', 'permit_id' => (string) $createdPermit->id],
+                    includeStudent: true
+                );
+            }
+        }
 
         return response()->json([
             'status' => 'success',
-            'message' => "Izin kepulangan/pesiar {$student->full_name} ({$permit->permit_number}) berhasil diterbitkan.",
-            'data' => $permit->load(['student', 'educationUnit']),
+            'message' => $count > 1
+                ? ($isKegiatanLuar
+                    ? "{$count} data kegiatan di luar asrama berhasil dicatat."
+                    : "{$count} surat izin santri berhasil diterbitkan.")
+                : ($isKegiatanLuar
+                    ? "Kegiatan di luar asrama untuk {$firstPermit->student?->full_name} ({$firstPermit->permit_number}) berhasil dicatat."
+                    : "Izin kepulangan/pesiar {$firstPermit->student?->full_name} ({$firstPermit->permit_number}) berhasil diterbitkan."),
+            'count' => $count,
+            'data' => $firstPermit,
+            'items' => $createdPermits,
         ], 201);
     }
 
@@ -261,6 +511,18 @@ class DormitoryPermitController extends Controller
             'actual_departure_at' => $now,
             'checked_out_by' => $request->user()?->id,
         ]);
+
+        if ($permit->student_id) {
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $permit->student_id,
+                title: 'Izin Asrama: Santri Keluar Gerbang',
+                body: "Santri {$permit->student?->full_name} tercatat keluar asrama pada pukul " . $now->format('H:i') . ' WIB.',
+                channel: 'dormitory_permit',
+                metadata: ['type' => 'dormitory_checkout', 'permit_id' => (string) $permit->id],
+                includeStudent: false
+            );
+        }
+        $this->broadcastPermitActivity($permit, 'checkout');
 
         return response()->json([
             'status' => 'success',
@@ -316,6 +578,17 @@ class DormitoryPermitController extends Controller
             'checked_out_by' => $request->user()?->id,
         ]);
 
+        $this->broadcastPermitActivity($permit, 'emergency');
+
+        app(ParentStudentNotificationService::class)->notifyForStudent(
+            studentId: (string) $student->id,
+            title: '🚨 Izin Darurat Medis Santri',
+            body: "Ananda {$student->full_name} dicatat keluar melalui jalur darurat menuju {$validated['medical_destination']} (Keluhan: {$validated['medical_complaint']}).",
+            channel: 'dormitory_permit',
+            metadata: ['type' => 'dormitory_emergency_exit', 'permit_id' => (string) $permit->id],
+            includeStudent: false
+        );
+
         return response()->json([
             'status' => 'success',
             'message' => "Jalur darurat aktif! Santri {$student->full_name} berhasil dicatat keluar menuju {$validated['medical_destination']}.",
@@ -356,6 +629,17 @@ class DormitoryPermitController extends Controller
             ? "Santri kembali TERLAMBAT {$lateMinutes} menit (Batas: " . $scheduledReturn->format('H:i') . ', Aktual: ' . $now->format('H:i') . ').'
             : "Santri kembali TEPAT WAKTU pada pukul " . $now->format('H:i') . ' WIB.';
 
+        if ($permit->student_id) {
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $permit->student_id,
+                title: $isLate ? 'Kepulangan Asrama (Terlambat)' : 'Santri Kembali ke Asrama',
+                body: "Santri {$permit->student?->full_name}: {$statusMsg}",
+                channel: 'dormitory_permit',
+                metadata: ['type' => 'dormitory_return', 'permit_id' => (string) $permit->id, 'is_late' => $isLate],
+                includeStudent: false
+            );
+        }
+
         return response()->json([
             'status' => 'success',
             'message' => "Absensi kepulangan {$permit->student?->full_name} berhasil dicatat. {$statusMsg}",
@@ -390,6 +674,17 @@ class DormitoryPermitController extends Controller
                 'notes' => trim(($permit->notes ? $permit->notes . "\n" : '') . '[Perpanjangan Disetujui] ' . ($validated['admin_notes'] ?? '')),
             ]);
 
+            if ($permit->student_id) {
+                app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                    studentId: (string) $permit->student_id,
+                    title: 'Perpanjangan Izin Asrama Disetujui',
+                    body: "Perpanjangan izin disetujui. Batas kembali baru: " . $newReturn->format('d/m/Y H:i') . ' WIB.',
+                    channel: 'dormitory_permit',
+                    metadata: ['type' => 'dormitory_extension_approved', 'permit_id' => (string) $permit->id],
+                    includeStudent: false
+                );
+            }
+
             return response()->json([
                 'status' => 'success',
                 'message' => "Perpanjangan izin disetujui. Batas waktu baru: " . $newReturn->format('d/m/Y H:i') . ' WIB.',
@@ -401,6 +696,17 @@ class DormitoryPermitController extends Controller
             'extension_status' => 'rejected',
             'notes' => trim(($permit->notes ? $permit->notes . "\n" : '') . '[Perpanjangan Ditolak] ' . ($validated['admin_notes'] ?? '')),
         ]);
+
+        if ($permit->student_id) {
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $permit->student_id,
+                title: 'Perpanjangan Izin Asrama Ditolak',
+                body: 'Permohonan perpanjangan izin asrama ditolak.' . (! empty($validated['admin_notes']) ? " Catatan: {$validated['admin_notes']}" : ''),
+                channel: 'dormitory_permit',
+                metadata: ['type' => 'dormitory_extension_rejected', 'permit_id' => (string) $permit->id],
+                includeStudent: false
+            );
+        }
 
         return response()->json([
             'status' => 'success',
@@ -609,15 +915,15 @@ class DormitoryPermitController extends Controller
         $now = now();
         $departure = Carbon::parse($validated['scheduled_departure_at']);
         $return = Carbon::parse($validated['scheduled_return_at']);
+        $existingStudentIds = DormitoryPermit::query()
+            ->whereIn('student_id', $students->pluck('id'))
+            ->whereDate('scheduled_departure_at', $departure->toDateString())
+            ->whereIn('status', ['diajukan', 'disetujui', 'keluar'])
+            ->pluck('student_id')
+            ->flip();
 
         foreach ($students as $student) {
-            $exists = DormitoryPermit::query()
-                ->where('student_id', $student->id)
-                ->whereDate('scheduled_departure_at', $departure->toDateString())
-                ->whereIn('status', ['diajukan', 'disetujui', 'keluar'])
-                ->exists();
-
-            if ($exists) {
+            if ($existingStudentIds->has($student->id)) {
                 continue;
             }
 

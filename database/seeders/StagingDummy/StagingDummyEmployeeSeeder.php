@@ -14,10 +14,17 @@ use Illuminate\Support\Str;
 
 class StagingDummyEmployeeSeeder extends Seeder
 {
+    /** @var array<string, true> */
+    private array $usedNames = [];
+
     public function run(): void
     {
         $password = Hash::make('password');
         $units = EducationUnit::where('name', 'not like', 'UAT_%')->orderBy('name')->get();
+        $this->usedNames = array_fill_keys(
+            Employee::query()->pluck('nama_lengkap')->filter()->all(),
+            true
+        );
 
         $roles = Role::whereIn('name', ['Guru', 'Wali Kelas', 'Tata Usaha', 'Kepala Sekolah'])
             ->get()
@@ -242,31 +249,96 @@ class StagingDummyEmployeeSeeder extends Seeder
         return $emp;
     }
 
-    private function generateTeacherName(string $gender, int $seed, bool $isTahfizh): string
+    public function generateTeacherName(string $gender, int $seed, bool $isTahfizh): string
     {
-        $maleFirst = ['Ahmad', 'Muhammad', 'Fauzan', 'Zaki', 'Rizki', 'Farhan', 'Hafizh', 'Ihsan', 'Naufal', 'Rafi', 'Salman', 'Tariq'];
-        $femaleFirst = ['Aisyah', 'Fatimah', 'Khadijah', 'Zahra', 'Nadia', 'Salsabila', 'Rahma', 'Fitri', 'Hana', 'Maryam', 'Shafira', 'Laila'];
-        $last = ['Al-Hafizh', 'Fadillah', 'Pratama', 'Hidayat', 'Mubarak', 'Ramadhan', 'Azhari', 'Syafii', 'Hakim', 'Nugroho', 'Putra', 'Amalia'];
+        $maleFirst = [
+            'Ahmad', 'Muhammad', 'Fauzan', 'Zaki', 'Rizki', 'Farhan', 'Hafizh', 'Ihsan',
+            'Naufal', 'Rafi', 'Salman', 'Tariq', 'Ilham', 'Luqman', 'Hasan', 'Husain',
+            'Bilal', 'Umar', 'Hamzah', 'Ridwan', 'Syukri', 'Arif', 'Kamil',
+        ];
+        $femaleFirst = [
+            'Aisyah', 'Fatimah', 'Khadijah', 'Zahra', 'Nadia', 'Salsabila', 'Rahma', 'Fitri',
+            'Hana', 'Maryam', 'Shafira', 'Laila', 'Nisa', 'Humaira', 'Azizah', 'Rasyidah',
+            'Mawaddah', 'Sakinah', 'Halimah', 'Zainab', 'Safiya', 'Amira', 'Balqis',
+        ];
+        $maleMiddle = [
+            'Abdullah', 'Rahman', 'Hakim', 'Firdaus', 'Akbar', 'Maulana', 'Hidayat', 'Mubarok',
+            'Kurnia', 'Pratama', 'Wijaya', 'Setiawan', 'Nugraha', 'Saputra', 'Syahputra', 'Anshori', 'Al-Faruq',
+        ];
+        $femaleMiddle = [
+            'Nur', 'Siti', 'Aulia', 'Putri', 'Dewi', 'Cahaya', 'Husna', 'Karimah',
+            'Mulia', 'Rahmawati', 'Lestari', 'Safitri', 'Puspita', 'Anggraini', 'Permata', 'Kartika', 'Wulandari',
+        ];
+        $last = [
+            'Al-Hafizh', 'Fadillah', 'Mubarak', 'Ramadhan', 'Azhari', 'Syafii', 'Hakim',
+            'Nugroho', 'Amalia', 'Mansur', 'Siregar', 'Harahap', 'Nasution', 'Lubis',
+            'Tanjung', 'Chaniago', 'Koto', 'Piliang', 'Sikumbang',
+        ];
 
         $prefix = $gender === 'L' ? 'Ust. ' : 'Ustadzah ';
-        $first = $gender === 'L'
-            ? $maleFirst[$seed % count($maleFirst)]
-            : $femaleFirst[$seed % count($femaleFirst)];
-        $surname = $last[($seed * 3) % count($last)];
+        $firstPool = $gender === 'L' ? $maleFirst : $femaleFirst;
+        $middlePool = $gender === 'L' ? $maleMiddle : $femaleMiddle;
         $gelar = $isTahfizh ? ', Lc.' : ($seed % 2 === 0 ? ', S.Pd.' : ', M.Pd.');
 
-        return "{$prefix}{$first} {$surname} #{$seed}{$gelar}";
+        for ($attempt = 0; $attempt < 500; $attempt++) {
+            $s = $seed + $attempt;
+            $first = $firstPool[$s % count($firstPool)];
+            $middle = $middlePool[(intdiv($s, count($firstPool)) + $s * 7) % count($middlePool)];
+            $surname = $last[(intdiv($s, count($firstPool) * 2) + $s * 11) % count($last)];
+            if ($first === $middle || $middle === $surname) {
+                continue;
+            }
+            $candidate = "{$prefix}{$first} {$middle} {$surname}{$gelar}";
+            if (! isset($this->usedNames[$candidate])) {
+                $this->usedNames[$candidate] = true;
+                return $candidate;
+            }
+        }
+
+        $fallback = "{$prefix}{$firstPool[$seed % count($firstPool)]} {$last[$seed % count($last)]} ({$seed}){$gelar}";
+        $this->usedNames[$fallback] = true;
+        return $fallback;
     }
 
-    private function generateTendikName(string $gender, int $seed): string
+    public function generateTendikName(string $gender, int $seed): string
     {
-        $male = ['Hendri', 'Budi', 'Andi', 'Dedi', 'Yusuf', 'Rizal', 'Fajar', 'Ilham'];
-        $female = ['Rina', 'Dewi', 'Sari', 'Yanti', 'Putri', 'Novi', 'Wulan', 'Mega'];
-        $last = ['Saputra', 'Kurniawan', 'Permana', 'Wijaya', 'Lestari', 'Maharani', 'Utama', 'Santoso'];
+        $male = [
+            'Hendri', 'Budi', 'Andi', 'Dedi', 'Yusuf', 'Rizal', 'Fajar', 'Ilham',
+            'Agus', 'Hendra', 'Wahyu', 'Eko', 'Teguh', 'Ardi', 'Bagus', 'Galih', 'Reza',
+        ];
+        $female = [
+            'Rina', 'Dewi', 'Sari', 'Yanti', 'Putri', 'Novi', 'Wulan', 'Mega',
+            'Indah', 'Lina', 'Ratna', 'Tika', 'Sinta', 'Maya', 'Dian', 'Vera', 'Nita',
+        ];
+        $middle = [
+            'Adi', 'Tri', 'Dwi', 'Eka', 'Nur', 'Surya', 'Candra', 'Bima',
+            'Prima', 'Jaya', 'Kusuma', 'Ananda', 'Fajar',
+        ];
+        $last = [
+            'Saputra', 'Kurniawan', 'Permana', 'Wijaya', 'Lestari', 'Maharani', 'Utama',
+            'Santoso', 'Prasetyo', 'Hidayah', 'Rahayu', 'Ningsih', 'Wibowo', 'Purnama',
+            'Susanto', 'Hartono', 'Gunawan', 'Setiadi', 'Mahendra',
+        ];
 
-        $first = $gender === 'L' ? $male[$seed % count($male)] : $female[$seed % count($female)];
-        $surname = $last[($seed * 5) % count($last)];
+        $firstPool = $gender === 'L' ? $male : $female;
 
-        return "{$first} {$surname} #{$seed}";
+        for ($attempt = 0; $attempt < 500; $attempt++) {
+            $s = $seed + $attempt;
+            $first = $firstPool[$s % count($firstPool)];
+            $mid = $middle[(intdiv($s, count($firstPool)) + $s * 5) % count($middle)];
+            $surname = $last[(intdiv($s, count($firstPool) * 2) + $s * 9) % count($last)];
+            if ($first === $mid || $mid === $surname) {
+                continue;
+            }
+            $candidate = "{$first} {$mid} {$surname}";
+            if (! isset($this->usedNames[$candidate])) {
+                $this->usedNames[$candidate] = true;
+                return $candidate;
+            }
+        }
+
+        $fallback = "{$firstPool[$seed % count($firstPool)]} {$last[$seed % count($last)]} {$seed}";
+        $this->usedNames[$fallback] = true;
+        return $fallback;
     }
 }

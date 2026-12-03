@@ -21,14 +21,15 @@ class EmployeeRepository implements EmployeeRepositoryInterface
         ]);
 
         if (! empty($filters['search'])) {
-            $search = '%'.$filters['search'].'%';
-            $query->where(function ($q) use ($search) {
-                $q->where('niy', 'like', $search)
-                    ->orWhere('nik', 'like', $search)
-                    ->orWhere('nama_lengkap', 'like', $search)
-                    ->orWhere('nama_panggilan', 'like', $search)
-                    ->orWhere('email', 'like', $search)
-                    ->orWhere('no_hp', 'like', $search);
+            $likeOp = $query->getConnection()->getDriverName() === 'pgsql' ? 'ilike' : 'like';
+            $search = '%'.trim((string) $filters['search']).'%';
+            $query->where(function ($q) use ($search, $likeOp) {
+                $q->where('niy', $likeOp, $search)
+                    ->orWhere('nik', $likeOp, $search)
+                    ->orWhere('nama_lengkap', $likeOp, $search)
+                    ->orWhere('nama_panggilan', $likeOp, $search)
+                    ->orWhere('email', $likeOp, $search)
+                    ->orWhere('no_hp', $likeOp, $search);
             });
         }
 

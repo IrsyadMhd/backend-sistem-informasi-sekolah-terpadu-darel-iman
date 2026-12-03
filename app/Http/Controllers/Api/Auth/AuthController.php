@@ -139,6 +139,42 @@ class AuthController extends Controller
         ]);
     }
 
+    public function issueBiometricToken(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user, 401, 'Unauthenticated.');
+
+        return response()->json([
+            'biometric_token' => $this->authService->issueBiometricToken($user),
+        ]);
+    }
+
+    public function loginBiometric(Request $request): JsonResponse
+    {
+        $request->validate([
+            'biometric_token' => 'required|string',
+            'device_name' => 'nullable|string',
+        ]);
+
+        $result = $this->authService->loginBiometric(
+            biometricToken: $request->input('biometric_token'),
+            deviceName: $request->input('device_name', 'sims-mobile'),
+            ipAddress: $request->ip(),
+        );
+
+        return response()->json([
+            'message' => 'Login biometrik berhasil.',
+            'token' => $result['token'],
+            'token_type' => 'Bearer',
+            'user' => new UserProfileResource($result['user']),
+            'portal' => $result['portal'],
+            'default_portal' => $result['default_portal'],
+            'default_redirect' => $result['default_redirect'],
+            'available_workspaces' => $result['available_workspaces'],
+            'attendance_summary' => $result['attendance_summary'] ?? null,
+        ]);
+    }
+
     public function loginParentStudent(Request $request): JsonResponse
     {
         $request->validate([

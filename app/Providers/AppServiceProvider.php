@@ -33,6 +33,11 @@ use App\Repositories\Contracts\ModulSemesterRepositoryInterface;
 use App\Repositories\Contracts\MutabaahRepositoryInterface;
 use App\Repositories\Contracts\StudentRepositoryInterface;
 use App\Repositories\Contracts\SubjectRepositoryInterface;
+use App\Models\AcademicCalendarEvent;
+use App\Models\AcademicCalendarPeriod;
+use App\Policies\CentralCalendarPolicy;
+use App\Repositories\Contracts\CentralCalendarRepositoryInterface;
+use App\Repositories\Contracts\SemesterRepositoryInterface;
 use App\Repositories\Contracts\TahunAjaranRepositoryInterface;
 use App\Repositories\Contracts\TeacherRepositoryInterface;
 use App\Repositories\Contracts\TujuanPembelajaranRepositoryInterface;
@@ -60,6 +65,8 @@ use App\Repositories\Eloquent\ModulSemesterRepository;
 use App\Repositories\Eloquent\MutabaahRepository;
 use App\Repositories\Eloquent\StudentRepository;
 use App\Repositories\Eloquent\SubjectRepository;
+use App\Repositories\Eloquent\CentralCalendarRepository;
+use App\Repositories\Eloquent\SemesterRepository;
 use App\Repositories\Eloquent\TahunAjaranRepository;
 use App\Repositories\Eloquent\TeacherRepository;
 use App\Repositories\Eloquent\TujuanPembelajaranRepository;
@@ -83,6 +90,8 @@ class AppServiceProvider extends ServiceProvider
         $this->app->bind(JenisUnitPendidikanRepositoryInterface::class, JenisUnitPendidikanRepository::class);
         $this->app->bind(SubjectRepositoryInterface::class, SubjectRepository::class);
         $this->app->bind(TahunAjaranRepositoryInterface::class, TahunAjaranRepository::class);
+        $this->app->bind(SemesterRepositoryInterface::class, SemesterRepository::class);
+        $this->app->bind(CentralCalendarRepositoryInterface::class, CentralCalendarRepository::class);
         $this->app->bind(ModulSemesterRepositoryInterface::class, ModulSemesterRepository::class);
         $this->app->bind(MasterKurikulumRepositoryInterface::class, MasterKurikulumRepository::class);
         $this->app->bind(LmsModulAjarRepositoryInterface::class, LmsModulAjarRepository::class);
@@ -150,6 +159,9 @@ class AppServiceProvider extends ServiceProvider
         ] as $model) {
             Gate::policy($model, MutabaahPolicy::class);
         }
+
+        Gate::policy(AcademicCalendarPeriod::class, CentralCalendarPolicy::class);
+        Gate::policy(AcademicCalendarEvent::class, CentralCalendarPolicy::class);
 
         if ($this->app->environment('simulation')) {
             $clock = app(\App\Services\Simulation\SimulationClockService::class);

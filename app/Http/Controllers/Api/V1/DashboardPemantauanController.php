@@ -454,6 +454,21 @@ class DashboardPemantauanController extends Controller
             'id_penginput' => $request->user()->id,
         ]);
 
+        if ($model->id_siswa) {
+            $judulPrestasi = $model->nama_prestasi ?? $model->judul ?? 'Prestasi Siswa';
+            $tingkat = $model->tingkat ? " ({$model->tingkat})" : '';
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $model->id_siswa,
+                title: "Prestasi Baru: {$judulPrestasi}",
+                body: "Ananda tercatat meraih prestasi {$judulPrestasi}{$tingkat}.",
+                channel: 'achievement',
+                metadata: [
+                    'type' => 'student_achievement',
+                    'achievement_id' => (string) $model->id,
+                ]
+            );
+        }
+
         return response()->json(['message' => 'Rekap prestasi siswa berhasil disimpan.', 'data' => $model], 201);
     }
 
@@ -550,7 +565,80 @@ class DashboardPemantauanController extends Controller
             'id_penerbit' => $request->user()->id,
         ]);
 
+        $this->notifySchoolAnnouncementRecipients($model);
+
         return response()->json(['message' => 'Pengumuman sekolah berhasil dipublikasikan.', 'data' => $model], 201);
+    }
+
+    private function notifySchoolAnnouncementRecipients(PengumumanSekolah $model): void
+    {
+        try {
+            $isActive = $model->status_aktif ?? true;
+            if (! $isActive) {
+                return;
+            }
+
+            $unitId = $model->unit_id ?? $model->education_unit_id ?? null;
+            $studentQuery = \App\Models\Student::active();
+            if ($unitId) {
+                $studentQuery->where(function ($q) use ($unitId) {
+                    $q->where('unit_id', $unitId)
+                        ->orWhereHas('kelas', fn ($kq) => $kq->where('unit_pendidikan_id', $unitId));
+                });
+            }
+
+            $students = $studentQuery->limit(1500)->get(['id', 'user_id', 'parent_id']);
+            if ($students->isEmpty()) {
+                return;
+            }
+
+            $studentIds = $students->pluck('id')->all();
+            $directParentIds = $students->pluck('parent_id')->filter()->unique()->all();
+
+            $directParentUserIds = ! empty($directParentIds)
+                ? \Illuminate\Support\Facades\DB::table('parents')
+                    ->whereIn('id', $directParentIds)
+                    ->whereNotNull('user_id')
+                    ->pluck('user_id')
+                : collect();
+
+            $pivotParentUserIds = \Illuminate\Support\Facades\DB::table('parent_students')
+                ->join('parents', 'parent_students.parent_id', '=', 'parents.id')
+                ->whereIn('parent_students.student_id', $studentIds)
+                ->whereNotNull('parents.user_id')
+                ->pluck('parents.user_id');
+
+            $studentUserIds = $students->pluck('user_id')->filter();
+            $recipientIds = $directParentUserIds
+                ->concat($pivotParentUserIds)
+                ->concat($studentUserIds)
+                ->map(fn ($id) => (string) $id)
+                ->unique()
+                ->filter();
+
+            if ($recipientIds->isEmpty()) {
+                return;
+            }
+
+            $title = 'Informasi Sekolah: ' . ($model->judul ?? 'Pengumuman Baru');
+            $body = \Illuminate\Support\Str::limit(strip_tags((string) ($model->isi ?? $model->ringkasan ?? 'Ada pengumuman baru dari sekolah.')), 140);
+
+            foreach ($recipientIds as $recipientUserId) {
+                \App\Models\Notification::deliver(
+                    userId: $recipientUserId,
+                    title: $title,
+                    body: $body,
+                    channel: 'school_info',
+                    metadata: [
+                        'type' => 'school_announcement',
+                        'announcement_id' => (string) $model->id,
+                        'unit_id' => $unitId ? (string) $unitId : null,
+                    ]
+                );
+            }
+        } catch (\Throwable) {
+            // Jangan gagalkan publikasi pengumuman jika pengiriman notifikasi bermasalah
+        }
     }
 
     public function detailPengumumanSekolah(Request $request, string $id): JsonResponse

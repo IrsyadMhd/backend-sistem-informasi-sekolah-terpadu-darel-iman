@@ -29,6 +29,8 @@ class MasterKurikulumController extends Controller
             'status' => $request->query('status'),
             'jenis_kurikulum' => $request->query('jenis_kurikulum'),
             'jenjang' => $request->query('jenjang'),
+            'program_type' => $request->query('program_type'),
+            'approval_status' => $request->query('approval_status'),
             'unit_pendidikan_id' => $request->query('unit_pendidikan_id'),
             'tahun_ajaran_id' => $request->query('tahun_ajaran_id'),
             'dengan_sampah' => $request->query('dengan_sampah'),
@@ -69,8 +71,14 @@ class MasterKurikulumController extends Controller
             $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
             if ($unitId) {
                 $accessScope->assertEducationUnitAccess($user, (string) $unitId);
+            } elseif (! empty($allowedUnitIds)) {
+                $unitId = $allowedUnitIds[0];
             } else {
-                $unitId = $allowedUnitIds[0] ?? null;
+                return response()->json([
+                    'status' => 'success',
+                    'message' => 'Data dropdown kurikulum berhasil dimuat.',
+                    'data' => [],
+                ]);
             }
         }
 
@@ -229,6 +237,122 @@ class MasterKurikulumController extends Controller
     }
 
     /**
+     * Ajukan pengesahan kurikulum oleh unit pendidikan.
+     */
+    public function submitApproval(Request $request, string $id): JsonResponse
+    {
+        $kurikulum = \App\Models\MasterKurikulum::find($id);
+        if (! $kurikulum) {
+            return response()->json(['status' => 'error', 'message' => 'Data master kurikulum tidak ditemukan.'], 404);
+        }
+
+        $user = $request->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        if ($user && ! $accessScope->hasGlobalScope($user) && $kurikulum->unit_pendidikan_id) {
+            $accessScope->assertEducationUnitAccess($user, (string) $kurikulum->unit_pendidikan_id);
+        }
+
+        $kurikulum->update([
+            'approval_status' => 'submitted',
+            'approval_notes' => $request->input('approval_notes', $kurikulum->approval_notes),
+            'updated_by' => $user?->id,
+        ]);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Kurikulum berhasil diajukan untuk pengesahan.',
+            'data' => new MasterKurikulumResource($kurikulum->fresh(['unitPendidikan', 'tahunAjaran', 'semester', 'approver', 'subjects'])),
+        ]);
+    }
+
+    /**
+     * Pengesahan / penolakan kurikulum oleh Yayasan / Divisi Pendidikan / Super Admin.
+     */
+    public function approve(Request $request, string $id): JsonResponse
+    {
+        $user = $request->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        abort_unless($user && $accessScope->hasGlobalScope($user), 403, 'Hanya Yayasan, Divisi Pendidikan, atau Super Admin yang berwenang mengesahkan kurikulum.');
+
+        $kurikulum = \App\Models\MasterKurikulum::find($id);
+        if (! $kurikulum) {
+            return response()->json(['status' => 'error', 'message' => 'Data master kurikulum tidak ditemukan.'], 404);
+        }
+
+        $decision = $request->input('decision', 'approved');
+        abort_unless(in_array($decision, ['approved', 'rejected', 'archived'], true), 422, 'Status pengesahan tidak valid.');
+
+        $kurikulum->update([
+            'approval_status' => $decision,
+            'approved_by' => $decision === 'approved' ? $user->id : $kurikulum->approved_by,
+            'approved_at' => $decision === 'approved' ? now() : $kurikulum->approved_at,
+            'approval_notes' => $request->input('approval_notes'),
+            'status' => $decision === 'approved' ? true : ($decision === 'archived' ? false : $kurikulum->status),
+            'updated_by' => $user->id,
+        ]);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => $decision === 'approved' ? 'Kurikulum berhasil disahkan.' : 'Status pengesahan kurikulum diperbarui.',
+            'data' => new MasterKurikulumResource($kurikulum->fresh(['unitPendidikan', 'tahunAjaran', 'semester', 'approver', 'subjects'])),
+        ]);
+    }
+
+    /**
+     * Buat versi revisi baru tanpa merusak riwayat kurikulum / nilai lama.
+     */
+    public function createNewVersion(Request $request, string $id): JsonResponse
+    {
+        $source = \App\Models\MasterKurikulum::with('subjects')->find($id);
+        if (! $source) {
+            return response()->json(['status' => 'error', 'message' => 'Data master kurikulum tidak ditemukan.'], 404);
+        }
+
+        $user = $request->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        if ($user && ! $accessScope->hasGlobalScope($user) && $source->unit_pendidikan_id) {
+            $accessScope->assertEducationUnitAccess($user, (string) $source->unit_pendidikan_id);
+        }
+
+        $nextVersion = ((int) ($source->version ?? 1)) + 1;
+        $baseKode = preg_replace('/-V\d+$/i', '', (string) $source->kode_kurikulum);
+        $newKode = $baseKode . '-V' . $nextVersion;
+        while (\App\Models\MasterKurikulum::where('kode_kurikulum', $newKode)->exists()) {
+            $newKode .= '-' . strtoupper(\Illuminate\Support\Str::random(3));
+        }
+
+        $newKur = \Illuminate\Support\Facades\DB::transaction(function () use ($source, $nextVersion, $newKode, $user, $request) {
+            $created = \App\Models\MasterKurikulum::create([
+                'kode_kurikulum' => $newKode,
+                'nama_kurikulum' => $source->nama_kurikulum . ' (v' . $nextVersion . ')',
+                'jenis_kurikulum' => $source->jenis_kurikulum,
+                'unit_pendidikan_id' => $source->unit_pendidikan_id,
+                'jenjang' => $source->jenjang,
+                'program_type' => $source->program_type ?? 'fullday',
+                'version' => $nextVersion,
+                'parent_kurikulum_id' => $source->id,
+                'tahun_ajaran_id' => $request->input('tahun_ajaran_id', $source->tahun_ajaran_id),
+                'semester_id' => $request->input('semester_id', $source->semester_id),
+                'tanggal_mulai' => $request->input('tanggal_mulai', now()->toDateString()),
+                'tanggal_selesai' => $source->tanggal_selesai,
+                'status' => false,
+                'approval_status' => 'draft',
+                'deskripsi' => $source->deskripsi,
+                'created_by' => $user?->id,
+                'updated_by' => $user?->id,
+            ]);
+
+            return $created;
+        });
+
+        return response()->json([
+            'status' => 'success',
+            'message' => "Versi baru (v{$nextVersion}) berhasil dibuat sebagai draft tanpa mengubah riwayat lama.",
+            'data' => new MasterKurikulumResource($newKur->load(['unitPendidikan', 'tahunAjaran', 'semester', 'approver', 'subjects'])),
+        ], 201);
+    }
+
+    /**
      * Impor batch data kurikulum.
      */
     public function import(Request $request): JsonResponse
@@ -261,6 +385,8 @@ class MasterKurikulumController extends Controller
             'status' => $request->query('status'),
             'jenis_kurikulum' => $request->query('jenis_kurikulum'),
             'jenjang' => $request->query('jenjang'),
+            'program_type' => $request->query('program_type'),
+            'approval_status' => $request->query('approval_status'),
             'unit_pendidikan_id' => $request->query('unit_pendidikan_id'),
             'tahun_ajaran_id' => $request->query('tahun_ajaran_id'),
         ]);

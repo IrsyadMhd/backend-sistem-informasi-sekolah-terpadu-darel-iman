@@ -6,6 +6,7 @@ use App\Helpers\QuranJuzHelper;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use App\Models\AcademicYear;
 use App\Models\ClassSchedule;
@@ -50,6 +51,9 @@ use App\Models\LmsRapor;
 use App\Models\Teacher;
 use App\Models\User;
 use App\Models\TahfizhDailyLog;
+use App\Models\TahfizhExam;
+use App\Models\ClinicLog;
+use App\Models\DormitoryDeposit;
 use App\Services\GateAttendanceService;
 use App\Services\LmsUjianService;
 use App\Services\StudentQrCredentialService;
@@ -303,6 +307,59 @@ class StudentParentPortalController extends Controller
      * - Mendeteksi catatan LMS Presensi jika ada
      * - Memberikan status 'Belum Presensi' jika hari sekolah aktif namun belum diabsen
      */
+    private function isStudentBoardingOrScheduledOnDate(Student $student, Carbon $date): bool
+    {
+        $progType = strtolower(trim((string) (
+            $student->educationUnit?->program_type ??
+            $student->kelas?->unitPendidikan?->program_type ??
+            ''
+        )));
+
+        if ($progType === 'boarding') {
+            return true;
+        }
+
+        $unitId = $student->unit_id ?? $student->kelas?->unit_pendidikan_id;
+        if ($unitId) {
+            $setting = EducationProgramSetting::query()
+                ->where('education_unit_id', $unitId)
+                ->where('is_active', true)
+                ->where(fn ($q) => $q->whereNull('class_id')->orWhere('class_id', $student->kelas_id))
+                ->latest()
+                ->first();
+            if (strtolower((string) ($setting?->program_type ?? '')) === 'boarding') {
+                return true;
+            }
+        }
+
+        $meta = is_array($student->metadata) ? $student->metadata : [];
+        if (! empty($meta['dormitory_id']) || ! empty($meta['dormitory'])) {
+            return true;
+        }
+
+        $unitName = strtolower((string) ($student->educationUnit?->name ?? $student->kelas?->unitPendidikan?->name ?? ''));
+        if (
+            str_contains($unitName, 'boarding') ||
+            str_contains($unitName, 'pesantren') ||
+            str_contains($unitName, 'pondok') ||
+            str_contains($unitName, 'mahad') ||
+            str_contains($unitName, "ma'had") ||
+            str_contains($unitName, 'kulliyatul')
+        ) {
+            return true;
+        }
+
+        $classIds = array_values(array_unique(array_filter([$student->kelas_id, $student->class_id])));
+        if (! empty($classIds)) {
+            return \App\Models\ClassSchedule::query()
+                ->where(fn ($q) => $q->whereIn('kelas_id', $classIds)->orWhereIn('class_id', $classIds))
+                ->where('day_of_week', $date->dayOfWeekIso)
+                ->exists();
+        }
+
+        return false;
+    }
+
     private function resolveStudentTodayAttendanceStatus(Student $student, ?Carbon $today = null): array
     {
         $today = $today ?: now();
@@ -478,8 +535,8 @@ class StudentParentPortalController extends Controller
             ];
         }
 
-        // 5. Cek Akhir Pekan (Sabtu / Minggu)
-        if ($isWeekend) {
+        // 5. Cek Akhir Pekan (Sabtu / Minggu) — hanya libur jika bukan Boarding & tidak ada jadwal aktif hari ini
+        if ($isWeekend && ! $this->isStudentBoardingOrScheduledOnDate($student, $today)) {
             return [
                 'status' => 'libur',
                 'status_label' => 'Libur Akhir Pekan',
@@ -573,7 +630,28 @@ class StudentParentPortalController extends Controller
                 // 6. Batch notifikasi unread user (cukup 1x query, filter di memori)
                 $unreadNotifs = \App\Models\Notification::byUser($user->id)->unread()->get();
 
-                return $students->map(function ($c) use ($user, $todayStr, $isWeekend, $schoolHoliday, $attendances, $permissions, $lmsPresensis, $activeAssignments, $submittedGrouped, $unreadNotifs) {
+                // 7. Batch cek kelas yang memiliki jadwal aktif hari ini (untuk membedakan akhir pekan aktif vs libur)
+                $allClassIds = $students->flatMap(fn ($s) => [$s->kelas_id, $s->class_id])->filter()->unique()->values();
+                $todayDayIso = now()->dayOfWeekIso;
+                $scheduledClassMap = $allClassIds->isNotEmpty()
+                    ? \App\Models\ClassSchedule::query()
+                        ->where(fn ($q) => $q->whereIn('kelas_id', $allClassIds)->orWhereIn('class_id', $allClassIds))
+                        ->where('day_of_week', $todayDayIso)
+                        ->get(['kelas_id', 'class_id'])
+                        ->flatMap(fn ($sch) => array_filter([$sch->kelas_id, $sch->class_id]))
+                        ->map(fn ($id) => (string) $id)
+                        ->flip()
+                        ->all()
+                    : [];
+
+                $walletBalanceMap = $students->isNotEmpty()
+                    ? \App\Models\StudentWallet::query()
+                        ->whereIn('student_id', $students->pluck('id')->all())
+                        ->pluck('balance', 'student_id')
+                        ->all()
+                    : [];
+
+                return $students->map(function ($c) use ($user, $todayStr, $isWeekend, $schoolHoliday, $attendances, $permissions, $lmsPresensis, $activeAssignments, $submittedGrouped, $unreadNotifs, $scheduledClassMap, $walletBalanceMap) {
                     $cidStr = (string) $c->id;
 
                     // Notifikasi unread count di memori
@@ -642,7 +720,25 @@ class StudentParentPortalController extends Controller
                         $todayAtt = ['status' => 'libur', 'status_label' => $holidayLabel, 'label' => $holidayLabel, 'holiday_title' => $schoolHoliday->judul_pengumuman, 'color' => '#F59E0B', 'time' => null, 'is_holiday' => true];
                     }
 
-                    if (! $todayAtt && $isWeekend) {
+                    $rawProgType = strtolower(trim((string) (
+                        $c->educationUnit?->program_type ??
+                        $c->kelas?->unitPendidikan?->program_type ??
+                        ''
+                    )));
+                    $cUnitName = strtolower((string) ($c->educationUnit?->name ?? $c->kelas?->unitPendidikan?->name ?? ''));
+                    $cMeta = is_array($c->metadata) ? $c->metadata : [];
+                    $isBoardingUnit = $rawProgType === 'boarding'
+                        || ! empty($cMeta['dormitory_id'])
+                        || ! empty($cMeta['dormitory'])
+                        || str_contains($cUnitName, 'boarding')
+                        || str_contains($cUnitName, 'pesantren')
+                        || str_contains($cUnitName, 'pondok')
+                        || str_contains($cUnitName, 'mahad')
+                        || str_contains($cUnitName, "ma'had")
+                        || str_contains($cUnitName, 'kulliyatul');
+                    $hasScheduleToday = collect($classes)->contains(fn ($cid) => isset($scheduledClassMap[(string) $cid]));
+
+                    if (! $todayAtt && $isWeekend && ! $isBoardingUnit && ! $hasScheduleToday) {
                         $todayAtt = ['status' => 'libur', 'status_label' => 'Libur Akhir Pekan', 'label' => 'Libur', 'color' => '#F59E0B', 'time' => null, 'is_holiday' => true];
                     }
 
@@ -650,12 +746,7 @@ class StudentParentPortalController extends Controller
                         $todayAtt = ['status' => 'belum_presensi', 'status_label' => 'Belum Presensi', 'label' => 'Belum Presensi', 'color' => '#94A3B8', 'time' => null, 'is_holiday' => false];
                     }
 
-                    $progType = strtolower(trim((string) (
-                        $c->educationUnit?->program_type ??
-                        $c->kelas?->unitPendidikan?->program_type ??
-                        $c->program_type ??
-                        'fullday'
-                    )));
+                    $progType = $rawProgType ?: ($isBoardingUnit ? 'boarding' : 'fullday');
                     $isBoarding = $progType === 'boarding' || str_contains(strtolower((string) ($c->kelas?->nama_kelas ?? '')), 'asrama') || str_contains(strtolower((string) ($c->educationUnit?->name ?? '')), 'ponpes');
 
                     $c->program_type = $isBoarding ? 'boarding' : 'fullday';
@@ -669,6 +760,8 @@ class StudentParentPortalController extends Controller
                     $c->presensi_status = $todayAtt['status_label'];
                     $c->status_presensi = $todayAtt['status_label'];
                     $c->is_holiday = $todayAtt['is_holiday'];
+                    $c->cbt_enabled = $c->educationUnit ? $c->educationUnit->isCbtEnabled() : false;
+                    $c->wallet_balance = (float) ($walletBalanceMap[(string) $c->id] ?? 0);
                     $c->portal_gate = app(\App\Services\ChildPortalGateService::class)->evaluatePortalAccess($c);
 
                     return $c;
@@ -744,7 +837,7 @@ class StudentParentPortalController extends Controller
         $schedulesToday = empty($studentClassIds)
             ? collect()
             : ClassSchedule::query()
-                ->with(['subject', 'teacher', 'employee', 'classroom'])
+                ->with(['subject.kurikulum', 'teacher', 'employee', 'employees', 'classroom'])
                 ->where(function ($q) use ($studentClassIds) {
                     $q->whereIn('kelas_id', $studentClassIds)
                         ->orWhereIn('class_id', $studentClassIds);
@@ -764,7 +857,10 @@ class StudentParentPortalController extends Controller
                     $isPast = $end !== '' && $end < $currentTimeStr;
                     $isOngoing = $start !== '' && $end !== '' && $start <= $currentTimeStr && $currentTimeStr <= $end;
                     $item->setAttribute('time_display', ($start && $end) ? (substr($start, 0, 5) . ' - ' . substr($end, 0, 5)) : '-');
-                    $item->setAttribute('teacher_name', $item->employee?->nama_lengkap ?? $item->teacher?->full_name ?? $item->teacher?->name ?? null);
+                    $multiTeachers = $item->employees && $item->employees->isNotEmpty()
+                        ? $item->employees->pluck('nama_lengkap')->filter()->implode(', ')
+                        : null;
+                    $item->setAttribute('teacher_name', $multiTeachers ?: ($item->employee?->nama_lengkap ?? $item->teacher?->full_name ?? $item->teacher?->name ?? null));
                     $item->setAttribute('room_name', $item->classroom?->name ?? $item->classroom?->nama_ruang ?? null);
                     $item->setAttribute('status', $isOngoing ? 'berlangsung' : ($isPast ? 'selesai' : 'akan_datang'));
                     $item->setAttribute('status_label', $isOngoing ? 'Berlangsung' : ($isPast ? 'Selesai' : 'Akan Datang'));
@@ -1572,10 +1668,15 @@ class StudentParentPortalController extends Controller
             ],
         ];
 
+        $unitForCbt = $student->educationUnit ?: $student->kelas?->unitPendidikan;
+        $studentCbtEnabled = $unitForCbt ? $unitForCbt->isCbtEnabled() : false;
+        $student->cbt_enabled = $studentCbtEnabled;
+
         return response()->json([
             'success' => true,
             'data' => [
                 'student' => $student,
+                'cbt_enabled' => $studentCbtEnabled,
                 'parent_summary' => $parentSummary,
                 'academic_context' => [
                     'academic_year' => $activeAcademicYear?->name ?? null,
@@ -1693,7 +1794,7 @@ class StudentParentPortalController extends Controller
         $classIds = array_values(array_unique(array_filter([$student->class_id, $student->kelas_id])));
         $hasExplicitSemester = $request->filled('semester_id') || $request->filled('semester');
         $schedules = ClassSchedule::query()
-            ->with(['subject', 'teacher', 'employee'])
+            ->with(['subject.kurikulum', 'teacher', 'employee', 'employees'])
             ->when($classIds, fn ($q) => $q->where(fn ($sub) => $sub->whereIn('class_id', $classIds)->orWhereIn('kelas_id', $classIds)))
             ->when($subjectId, fn ($q) => $q->where('subject_id', $subjectId))
             ->when($academicYearId, fn ($q) => $q->where(fn ($sq) => $sq->whereNull('academic_year_id')->orWhere('academic_year_id', $academicYearId)))
@@ -1706,7 +1807,7 @@ class StudentParentPortalController extends Controller
         // muat jadwal kelas pada tahun ajaran aktif agar jadwal tidak kosong
         if ($schedules->isEmpty() && $semesterId && ! $hasExplicitSemester) {
             $schedules = ClassSchedule::query()
-                ->with(['subject', 'teacher', 'employee'])
+                ->with(['subject.kurikulum', 'teacher', 'employee', 'employees'])
                 ->when($classIds, fn ($q) => $q->where(fn ($sub) => $sub->whereIn('class_id', $classIds)->orWhereIn('kelas_id', $classIds)))
                 ->when($subjectId, fn ($q) => $q->where('subject_id', $subjectId))
                 ->when($academicYearId, fn ($q) => $q->where(fn ($sq) => $sq->whereNull('academic_year_id')->orWhere('academic_year_id', $academicYearId)))
@@ -1804,6 +1905,7 @@ class StudentParentPortalController extends Controller
 
             $journalData = null;
             if ($session) {
+                $sessionMeta = is_array($session->metadata) ? $session->metadata : [];
                 $journalData = [
                     'id' => $session->id,
                     'meeting_number' => $session->meeting_number,
@@ -1811,6 +1913,7 @@ class StudentParentPortalController extends Controller
                     'learning_material' => $session->learning_material ?: $session->topic,
                     'learning_activity' => $session->learning_activity,
                     'meeting_notes' => $session->meeting_notes,
+                    'islamic_points' => $sessionMeta['islamic_points'] ?? null,
                     'status' => $session->status,
                     'finalized_at' => $session->finalized_at ? Carbon::parse($session->finalized_at)->format('H:i') : null,
                 ];
@@ -2424,20 +2527,27 @@ class StudentParentPortalController extends Controller
                     ]);
                 },
             ])
-            ->where('is_published', true);
+            ->where('is_published', true)
+            ->where(function ($q) {
+                $q->whereNull('tanggal_publish')
+                  ->orWhere('tanggal_publish', '<=', now());
+            });
 
         if (! empty($classIds)) {
-            $query->where(function ($q) use ($classIds) {
-                $q->whereHas('modulAjar', fn ($mq) => $mq->whereIn('kelas_id', $classIds))
-                  ->orWhereNull('modul_ajar_id');
+            $query->whereHas('modulAjar', function ($mq) use ($classIds) {
+                $mq->whereIn('kelas_id', $classIds)
+                   ->orWhereIn('rombel_id', $classIds);
             });
         }
 
-        if ($search = $request->query('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('judul', 'like', "%{$search}%")
-                  ->orWhere('konten', 'like', "%{$search}%")
-                  ->orWhereHas('subject', fn ($sq) => $sq->where('name', 'like', "%{$search}%"));
+        if ($search = trim((string) $request->query('search', ''))) {
+            $like = '%' . str_replace(['%', '_'], ['\\%', '\\_'], $search) . '%';
+            $query->where(function ($q) use ($like) {
+                $q->where('judul', 'ilike', $like)
+                  ->orWhere('topik', 'ilike', $like)
+                  ->orWhere('ringkasan', 'ilike', $like)
+                  ->orWhere('konten', 'ilike', $like)
+                  ->orWhereHas('subject', fn ($sq) => $sq->where('name', 'ilike', $like)->orWhere('nama_mapel', 'ilike', $like));
             });
         }
 
@@ -2445,7 +2555,10 @@ class StudentParentPortalController extends Controller
             $query->where('mata_pelajaran_id', $subjectId);
         }
 
-        $materials = $query->orderBy('created_at', 'desc')->paginate(15);
+        $materials = $query
+            ->orderByRaw('COALESCE(tanggal_publish, created_at) DESC')
+            ->orderByDesc('urutan')
+            ->paginate(15);
 
         return response()->json([
             'success' => true,
@@ -2615,39 +2728,112 @@ class StudentParentPortalController extends Controller
         $nilaiOtomatis = null;
         $catatanOtomatis = null;
         $waktuDinilai = null;
+        $gradingMeta = [];
 
-        // Auto-scoring jika kuis memiliki butir soal & kunci jawaban
-        if (in_array($penugasan->jenis_tugas, ['quiz', 'kuis'], true) && ! empty($request->jawaban_teks)) {
-            $soalRaw = $penugasan->metadata['soal_kuis'] ?? $penugasan->deskripsi ?: '';
-            $soalList = is_array($soalRaw) ? $soalRaw : json_decode($soalRaw, true);
-            $jawabanSiswa = json_decode($request->jawaban_teks, true);
+        // Auto-scoring & rincian jawaban jika tugas/kuis memiliki butir soal terstruktur
+        if (! empty($request->jawaban_teks)) {
+            $soalRaw = $penugasan->soal_json ?? $penugasan->metadata['soal_kuis'] ?? $penugasan->deskripsi ?: '';
+            $soalList = is_array($soalRaw) ? $soalRaw : json_decode((string) $soalRaw, true);
+            $jawabanSiswa = json_decode((string) $request->jawaban_teks, true);
 
             if (is_array($soalList) && count($soalList) > 0 && is_array($jawabanSiswa)) {
-                $totalPoin = 0;
-                $perolehanPoin = 0;
+                $totalPoin = 0.0;
+                $autoPoin = 0.0;
+                $autoMaxPoin = 0.0;
+                $hasEssay = false;
+                $detailJawaban = [];
 
                 foreach ($soalList as $idx => $s) {
-                    $poinSoal = floatval($s['bobot'] ?? $s['poin'] ?? 20);
+                    $tipe = strtolower((string) ($s['tipe'] ?? 'pg'));
+                    $poinSoal = floatval($s['bobot'] ?? $s['poin'] ?? ($tipe === 'esai' || $tipe === 'essay' ? 25 : 2));
                     $totalPoin += $poinSoal;
-                    $kunci = trim(strtoupper($s['kunci_jawaban'] ?? $s['kunci'] ?? ''));
 
                     $keySoal = $s['id'] ?? (string) $idx;
-                    $jawab = trim(strtoupper($jawabanSiswa[$keySoal] ?? ''));
+                    $rawJawab = $jawabanSiswa[$keySoal] ?? ($jawabanSiswa[(string) $idx] ?? ($jawabanSiswa[$idx] ?? ''));
+                    $isEssay = in_array($tipe, ['esai', 'essay'], true);
+                    $isMatching = $tipe === 'menjodohkan';
 
-                    if ($kunci !== '' && $jawab === $kunci) {
-                        $perolehanPoin += $poinSoal;
+                    if ($isEssay) {
+                        $hasEssay = true;
+                        $detailJawaban[] = [
+                            'index' => $idx,
+                            'tipe' => 'esai',
+                            'pertanyaan' => $s['pertanyaan'] ?? $s['soal'] ?? '',
+                            'student_answer' => is_string($rawJawab) ? $rawJawab : json_encode($rawJawab, JSON_UNESCAPED_UNICODE),
+                            'correct_answer' => $s['kunci_jawaban'] ?? $s['kunci'] ?? null,
+                            'max_points' => $poinSoal,
+                            'earned_points' => null,
+                            'is_correct' => null,
+                            'grading_mode' => 'manual',
+                        ];
+                    } elseif ($isMatching) {
+                        $pairs = is_array($s['matchingPairs'] ?? null) ? $s['matchingPairs'] : [];
+                        $userPairs = is_array($rawJawab) ? $rawJawab : (json_decode((string) $rawJawab, true) ?: []);
+                        $pairTotal = count($pairs);
+                        $pairCorrect = 0;
+                        foreach ($pairs as $pair) {
+                            $kiri = trim((string) ($pair['kiri'] ?? ''));
+                            $kanan = mb_strtolower(trim((string) ($pair['kanan'] ?? '')));
+                            $ansKanan = mb_strtolower(trim((string) ($userPairs[$kiri] ?? '')));
+                            if ($kiri !== '' && $kanan !== '' && $ansKanan === $kanan) {
+                                $pairCorrect++;
+                            }
+                        }
+                        $earned = $pairTotal > 0 ? round(($pairCorrect / $pairTotal) * $poinSoal, 2) : 0.0;
+                        $autoPoin += $earned;
+                        $autoMaxPoin += $poinSoal;
+                        $detailJawaban[] = [
+                            'index' => $idx,
+                            'tipe' => 'menjodohkan',
+                            'pertanyaan' => $s['pertanyaan'] ?? $s['soal'] ?? '',
+                            'student_answer' => $userPairs,
+                            'correct_answer' => $pairs,
+                            'max_points' => $poinSoal,
+                            'earned_points' => $earned,
+                            'is_correct' => $pairTotal > 0 && $pairCorrect === $pairTotal,
+                            'grading_mode' => 'auto',
+                        ];
+                    } else {
+                        $kunci = mb_strtoupper(trim((string) ($s['kunci_jawaban'] ?? $s['kunci'] ?? '')));
+                        $jawab = mb_strtoupper(trim((string) (is_array($rawJawab) ? '' : $rawJawab)));
+                        $isCorrect = $kunci !== '' && $jawab === $kunci;
+                        $earned = $isCorrect ? $poinSoal : 0.0;
+                        $autoPoin += $earned;
+                        $autoMaxPoin += $poinSoal;
+                        $detailJawaban[] = [
+                            'index' => $idx,
+                            'tipe' => $tipe,
+                            'pertanyaan' => $s['pertanyaan'] ?? $s['soal'] ?? '',
+                            'student_answer' => is_string($rawJawab) ? $rawJawab : (string) $rawJawab,
+                            'correct_answer' => $s['kunci_jawaban'] ?? $s['kunci'] ?? null,
+                            'max_points' => $poinSoal,
+                            'earned_points' => $earned,
+                            'is_correct' => $isCorrect,
+                            'grading_mode' => 'auto',
+                        ];
                     }
                 }
 
-                if ($totalPoin > 0) {
-                    $scoreCalc = round(($perolehanPoin / $totalPoin) * 100, 1);
+                $gradingMeta = [
+                    'detail_jawaban' => $detailJawaban,
+                    'auto_score' => round($autoPoin, 2),
+                    'auto_max_score' => round($autoMaxPoin, 2),
+                    'total_max_score' => round($totalPoin, 2),
+                    'has_essay' => $hasEssay,
+                    'needs_manual_grading' => $hasEssay,
+                ];
+
+                if (! $hasEssay && $totalPoin > 0) {
+                    $scoreCalc = round(($autoPoin / $totalPoin) * 100, 1);
                     $nilaiOtomatis = min(100, max(0, $scoreCalc));
                     $status = 'dinilai';
                     $waktuDinilai = now();
-                    $catatanOtomatis = "Nilai Otomatis CBT Kuis ($perolehanPoin / $totalPoin poin)";
+                    $catatanOtomatis = "Nilai Otomatis ({$autoPoin} / {$totalPoin} poin)";
                 }
             }
         }
+
+        $mergedMetadata = array_merge(is_array($metadataInput) ? $metadataInput : [], $gradingMeta);
 
         $submission = LmsPengumpulanTugas::updateOrCreate(
             [
@@ -2658,7 +2844,7 @@ class StudentParentPortalController extends Controller
                 'jawaban_teks' => $request->jawaban_teks,
                 'file_path' => $filePath,
                 'url_link' => $urlLink,
-                'metadata' => $metadataInput,
+                'metadata' => ! empty($mergedMetadata) ? $mergedMetadata : null,
                 'status' => $status,
                 'nilai_guru' => $nilaiOtomatis,
                 'catatan_guru' => $catatanOtomatis,
@@ -3192,6 +3378,12 @@ class StudentParentPortalController extends Controller
                 'surah_target' => $surahTarget,
                 'target_ayat' => $targetAyat,
             ],
+            'calendar_context' => app(\App\Services\CalendarOperationalResolverService::class)->resolveForUnitAndDate(
+                now('Asia/Jakarta')->toDateString(),
+                $student->educationUnit,
+                null,
+                $student
+            ),
         ]);
     }
 
@@ -3310,9 +3502,129 @@ class StudentParentPortalController extends Controller
             return $note;
         });
 
+        $clinicLogs = [];
+        if (Schema::hasTable('clinic_logs')) {
+            $clinicStatusMap = [
+                'rawat_jalan' => 'Rawat Jalan di Kamar',
+                'istirahat_uksh' => 'Istirahat di UKS Asrama',
+                'dirujuk_rs' => 'Dirujuk ke RS/Klinik',
+                'sembuh' => 'Sembuh',
+            ];
+            $clinicLogs = ClinicLog::query()
+                ->with(['handledBy:id,name'])
+                ->where('student_id', $student->id)
+                ->orderByDesc('created_at')
+                ->limit(30)
+                ->get()
+                ->map(function ($log) use ($clinicStatusMap) {
+                    $rawStatus = (string) ($log->status ?? 'istirahat');
+                    return [
+                        'id' => $log->id,
+                        'symptoms' => $log->symptoms ?? '-',
+                        'medicine_given' => $log->medicine_given ?? '-',
+                        'status' => $rawStatus,
+                        'status_label' => $clinicStatusMap[$rawStatus] ?? ucwords(str_replace('_', ' ', $rawStatus)),
+                        'handled_by' => $log->handledBy?->name ?? 'Musyrif / Petugas UKS',
+                        'created_at' => $log->created_at ? Carbon::parse($log->created_at)->timezone('Asia/Jakarta')->toIso8601String() : null,
+                        'date_label' => $log->created_at ? Carbon::parse($log->created_at)->timezone('Asia/Jakarta')->format('d M Y H:i') . ' WIB' : '-',
+                    ];
+                })
+                ->values()
+                ->all();
+        }
+
+        $dormitoryDeposits = [];
+        if (Schema::hasTable('dormitory_deposits')) {
+            $depositTypeMap = [
+                'smartphone' => 'Smartphone / HP',
+                'laptop' => 'Laptop / Notebook',
+                'tablet' => 'Tablet / iPad',
+                'elektronik_lain' => 'Barang Lainnya / Custom',
+            ];
+            $dormitoryDeposits = DormitoryDeposit::query()
+                ->where('student_id', $student->id)
+                ->orderByDesc('created_at')
+                ->limit(30)
+                ->get()
+                ->map(function ($dep) use ($depositTypeMap) {
+                    $rawType = (string) ($dep->item_type ?? 'elektronik_lain');
+                    $isRetrieved = $dep->status === 'retrieved';
+                    return [
+                        'id' => $dep->id,
+                        'item_type' => $rawType,
+                        'item_type_label' => $depositTypeMap[$rawType] ?? ucwords(str_replace('_', ' ', $rawType)),
+                        'item_name' => $dep->item_name ?? '-',
+                        'serial_number' => $dep->serial_number ?? '-',
+                        'status' => $dep->status ?? 'deposited',
+                        'status_label' => $isRetrieved ? 'Sudah Diambil' : 'Dititipkan',
+                        'notes' => $dep->notes ?? null,
+                        'deposited_at' => $dep->deposited_at ? Carbon::parse($dep->deposited_at)->timezone('Asia/Jakarta')->format('d M Y H:i') . ' WIB' : '-',
+                        'retrieved_at' => $dep->retrieved_at ? Carbon::parse($dep->retrieved_at)->timezone('Asia/Jakarta')->format('d M Y H:i') . ' WIB' : null,
+                    ];
+                })
+                ->values()
+                ->all();
+        }
+
+        $dormitoryPermits = [];
+        if (Schema::hasTable('dormitory_permits')) {
+            $permitTypeMap = [
+                'pulang_terjadwal' => 'Pulang Terjadwal',
+                'sakit_berobat' => 'Sakit / Berobat',
+                'pesiar_mingguan' => 'Pesiar Mingguan',
+                'kunjungan_ortu' => 'Kunjungan Orang Tua',
+                'pulang_berkala' => 'Pulang Berkala',
+                'izin_khusus' => 'Izin Khusus',
+                'libur_semester' => 'Libur Semester',
+                'kegiatan_luar' => 'Kegiatan di Luar Asrama',
+            ];
+            $presenceMap = [
+                'di_pondok' => 'Di Pondok',
+                'di_luar' => 'Sedang di Luar',
+                'berobat' => 'Sedang Berobat',
+                'pulang' => 'Pulang ke Rumah',
+            ];
+            $dormitoryPermits = \App\Models\DormitoryPermit::query()
+                ->where('student_id', $student->id)
+                ->orderByDesc('created_at')
+                ->limit(30)
+                ->get()
+                ->map(function ($p) use ($permitTypeMap, $presenceMap) {
+                    $rawType = (string) ($p->permit_type ?? 'izin_khusus');
+                    $rawPresence = (string) ($p->presence_status ?? 'di_pondok');
+                    $isReturned = $p->status === 'returned' || $p->status === 'kembali' || ! empty($p->actual_return_at);
+                    return [
+                        'id' => $p->id,
+                        'permit_number' => $p->permit_number ?? '-',
+                        'permit_type' => $rawType,
+                        'permit_type_label' => $permitTypeMap[$rawType] ?? ucwords(str_replace('_', ' ', $rawType)),
+                        'destination' => $p->medical_destination ?: ($p->destination ?: '-'),
+                        'guardian_name' => $p->guardian_name ?: $p->pic_name ?: '-',
+                        'pic_name' => $p->pic_name ?: null,
+                        'status' => $p->status ?? 'disetujui',
+                        'status_label' => $isReturned ? 'Kembali' : ucwords(str_replace('_', ' ', (string) ($p->status ?? 'disetujui'))),
+                        'presence_status' => $rawPresence,
+                        'presence_label' => $presenceMap[$rawPresence] ?? ucwords(str_replace('_', ' ', $rawPresence)),
+                        'is_emergency' => (bool) $p->is_emergency,
+                        'scheduled_departure_at' => $p->scheduled_departure_at
+                            ? Carbon::parse($p->scheduled_departure_at)->timezone('Asia/Jakarta')->format('d M Y H:i') . ' WIB'
+                            : '-',
+                        'scheduled_return_at' => $p->scheduled_return_at
+                            ? Carbon::parse($p->scheduled_return_at)->timezone('Asia/Jakarta')->format('d M Y H:i') . ' WIB'
+                            : '-',
+                        'notes' => $p->notes ?? null,
+                    ];
+                })
+                ->values()
+                ->all();
+        }
+
         return response()->json([
             'success' => true,
             'data' => $notes,
+            'clinic_logs' => $clinicLogs,
+            'dormitory_deposits' => $dormitoryDeposits,
+            'dormitory_permits' => $dormitoryPermits,
         ]);
     }
 
@@ -5176,7 +5488,7 @@ class StudentParentPortalController extends Controller
     {
         $request->validate([
             'message' => 'required_without:attachment|nullable|string|max:5000',
-            'attachment' => 'nullable|file|max:10240',
+            'attachment' => 'nullable|file|max:20480',
         ]);
 
         if (! Str::isUuid($teacherUserId)) {
@@ -5201,16 +5513,7 @@ class StudentParentPortalController extends Controller
         ]);
 
         if ($request->hasFile('attachment')) {
-            $file = $request->file('attachment');
-            $path = $file->store('chat/attachments', 'public');
-            \App\Models\PortalMessageAttachment::create([
-                'message_id' => $message->id,
-                'disk' => 'public',
-                'path' => $path,
-                'original_name' => $file->getClientOriginalName(),
-                'mime_type' => $file->getClientMimeType() ?: $file->getMimeType() ?: 'application/octet-stream',
-                'file_size' => $file->getSize(),
-            ]);
+            app(\App\Services\ChatAttachmentService::class)->storeAttachment($request->file('attachment'), $message);
         }
 
         try {
@@ -5398,12 +5701,15 @@ class StudentParentPortalController extends Controller
         $validated = $request->validate([
             'student_id' => 'required',
             'surah_number' => 'required|integer|between:1,114',
+            'end_surah_number' => 'nullable|integer|between:1,114',
             'ayat_start' => 'required|integer|min:1',
             'ayat_end' => 'required|integer|min:1',
             'record_date' => 'required|date',
             'record_time' => 'nullable|string',
             'murajaah_lembar' => 'nullable|numeric|min:0',
             'notes_parent' => 'nullable|string|max:500',
+            'report_mode' => 'nullable|string|in:teacher_task,home_range',
+            'source_log_id' => 'nullable|string',
         ]);
 
         // WM-03 PATCH: verify parent-child ownership before writing murajaah records.
@@ -5429,17 +5735,32 @@ class StudentParentPortalController extends Controller
 
         $surah = \App\Models\QuranSurah::where('nomor', $validated['surah_number'])->first();
         if (! $surah) {
-            return response()->json(['success' => false, 'message' => 'Surah tidak valid.'], 422);
+            return response()->json(['success' => false, 'message' => 'Surah awal tidak valid.'], 422);
         }
 
-        if ($validated['ayat_end'] < $validated['ayat_start']) {
+        $endSurahNumber = (int) ($validated['end_surah_number'] ?? $validated['surah_number']);
+        $endSurah = $endSurahNumber === (int) $surah->nomor
+            ? $surah
+            : \App\Models\QuranSurah::where('nomor', $endSurahNumber)->first();
+        if (! $endSurah) {
+            return response()->json(['success' => false, 'message' => 'Surah akhir tidak valid.'], 422);
+        }
+
+        if ((int) $validated['ayat_start'] > (int) $surah->jumlah_ayat) {
+            return response()->json([
+                'success' => false,
+                'message' => "Surah {$surah->nama_latin} hanya memiliki {$surah->jumlah_ayat} ayat. Ayat mulai melebihi jumlah ayat."
+            ], 422);
+        }
+
+        if ($endSurah->nomor === $surah->nomor && $validated['ayat_end'] < $validated['ayat_start']) {
             return response()->json(['success' => false, 'message' => 'Ayat akhir tidak boleh lebih kecil dari ayat mulai.'], 422);
         }
 
-        if ($validated['ayat_end'] > $surah->jumlah_ayat) {
+        if ($validated['ayat_end'] > $endSurah->jumlah_ayat) {
             return response()->json([
                 'success' => false,
-                'message' => "Surah {$surah->nama_latin} hanya memiliki {$surah->jumlah_ayat} ayat. Ayat akhir melebihi jumlah ayat."
+                'message' => "Surah {$endSurah->nama_latin} hanya memiliki {$endSurah->jumlah_ayat} ayat. Ayat akhir melebihi jumlah ayat."
             ], 422);
         }
 
@@ -5454,14 +5775,25 @@ class StudentParentPortalController extends Controller
         ];
         $dayName = $daysIndo[$dayIndex] ?? 'Senin';
 
-        $surahText = "Surah {$surah->nama_latin} (Ayat {$validated['ayat_start']} - {$validated['ayat_end']})";
-        $totalAyat = (int) ($validated['ayat_end'] - $validated['ayat_start'] + 1);
+        $isCrossSurah = (int) $endSurah->nomor !== (int) $surah->nomor;
+        $surahText = $isCrossSurah
+            ? "Surah {$surah->nama_latin} ({$validated['ayat_start']}) s/d {$endSurah->nama_latin} ({$validated['ayat_end']})"
+            : "Surah {$surah->nama_latin} (Ayat {$validated['ayat_start']} - {$validated['ayat_end']})";
+        $totalAyat = $isCrossSurah
+            ? max(1, (int) ($surah->jumlah_ayat - $validated['ayat_start'] + 1) + (int) $validated['ayat_end'])
+            : (int) ($validated['ayat_end'] - $validated['ayat_start'] + 1);
+        $reportMode = $validated['report_mode'] ?? ($request->input('source_log_id') ? 'teacher_task' : 'teacher_task');
 
         $metadata = [
+            'type' => 'Murajaah',
+            'origin' => $reportMode === 'home_range' ? 'parent_home_report' : 'teacher_murajaah_followup',
+            'report_mode' => $reportMode,
             'murajaah_time' => $recordTime,
             'murajaah_datetime' => "{$recordDate} {$recordTime}:00",
             'surah_number' => (int) $surah->nomor,
             'surah_name' => $surah->nama_latin,
+            'end_surah_number' => (int) $endSurah->nomor,
+            'end_surah_name' => $endSurah->nama_latin,
             'ayat_start' => (int) $validated['ayat_start'],
             'ayat_end' => (int) $validated['ayat_end'],
             'jumlah_ayat' => $totalAyat,
@@ -5470,50 +5802,200 @@ class StudentParentPortalController extends Controller
             'submitted_at' => now()->toIso8601String(),
         ];
 
-                $juzNum = QuranJuzHelper::getJuz((int) $surah->nomor, (int) $validated['ayat_start']);
+        $juzNum = QuranJuzHelper::getJuz((int) $surah->nomor, (int) $validated['ayat_start']);
         $metadata['juz'] = $juzNum;
 
-        // Cek apakah ada tugas wajib murajaah dari guru yang sedang menunggu
-        $teacherTask = TahfizhDailyLog::where('student_id', $student->id)
-            ->where('murajaah_required', true)
-            ->whereIn('murajaah_status', ['pending_home', 'rejected'])
-            ->orderByDesc('record_date')
-            ->first();
+        $sourceLogId = $validated['source_log_id'] ?? $request->input('source_log_id');
+        $targetLog = null;
 
-        if ($teacherTask) {
-            $teacherTask->update(['murajaah_status' => 'submitted_by_parent']);
+        if ($reportMode === 'home_range' && ! $sourceLogId) {
+            // Laporan murajaah mandiri/libur: cek anti-duplikat pada tanggal, surah, dan rentang ayat yang sama
+            $targetLog = TahfizhDailyLog::where('student_id', $student->id)
+                ->whereDate('record_date', $recordDate)
+                ->where('hafalan_surah_number', $surah->nomor)
+                ->where('hafalan_ayah_start', $validated['ayat_start'])
+                ->where('hafalan_ayah_end', $validated['ayat_end'])
+                ->where('status', 'pending_approval')
+                ->where('metadata->origin', 'parent_home_report')
+                ->first();
+        } else {
+            // Cek apakah ini pengulangan terhadap catatan setoran guru yang sudah ada (hindari data ganda)
+            if ($sourceLogId) {
+                $targetLog = TahfizhDailyLog::where('student_id', $student->id)
+                    ->where('id', $sourceLogId)
+                    ->first();
+            }
+
+            if (! $targetLog) {
+                $targetLog = TahfizhDailyLog::where('student_id', $student->id)
+                    ->where('hafalan_surah_number', $surah->nomor)
+                    ->whereIn('murajaah_status', ['none', 'pending_home', 'rejected'])
+                    ->orderByDesc('record_date')
+                    ->first();
+            }
+
+            if (! $targetLog) {
+                $targetLog = TahfizhDailyLog::where('student_id', $student->id)
+                    ->where('murajaah_required', true)
+                    ->whereIn('murajaah_status', ['pending_home', 'rejected'])
+                    ->orderByDesc('record_date')
+                    ->first();
+            }
         }
 
-        $log = TahfizhDailyLog::create([
-            'student_id' => $student->id,
-            'class_id' => $student->class_id ?? $student->kelas_id,
-            'academic_year_id' => $student->academic_year_id ?? null,
-            'record_date' => $recordDate,
-            'day_name' => $dayName,
-            'hafalan_surah_number' => $surah->nomor,
-            'hafalan_surah_name' => $surah->nama_latin,
-            'hafalan_ayah_start' => $validated['ayat_start'],
-            'hafalan_ayah_end' => $validated['ayat_end'],
-            'hafalan_baris' => $totalAyat,
-            'murajaah_text' => $surahText,
-            'murajaah_lembar' => $validated['murajaah_lembar'] ?? 1.0,
-            'murajaah_required' => true,
-            'murajaah_required_surah_number' => $surah->nomor,
-            'murajaah_required_surah_name' => $surah->nama_latin,
-            'murajaah_required_ayah_start' => $validated['ayat_start'],
-            'murajaah_required_ayah_end' => $validated['ayat_end'],
-            'murajaah_status' => 'submitted_by_parent',
-            'notes_parent' => $validated['notes_parent'] ?? "Pengulangan hafalan mandiri di rumah bersama orang tua ({$parentName}) pukul {$recordTime}",
-            'signature_parent' => $parentName,
-            'status' => 'pending_approval',
-            'metadata' => $metadata,
-        ]);
+        if ($targetLog) {
+            $mergedMeta = array_merge(
+                is_array($targetLog->metadata) ? $targetLog->metadata : [],
+                $metadata,
+                [
+                    'type' => $targetLog->metadata['type'] ?? 'Murajaah',
+                    'kelancaran' => $targetLog->metadata['kelancaran'] ?? null,
+                    'tajwid' => $targetLog->metadata['tajwid'] ?? null,
+                    'makhraj' => $targetLog->metadata['makhraj'] ?? null,
+                ]
+            );
+
+            $targetLog->update([
+                'murajaah_text' => $surahText,
+                'murajaah_lembar' => $validated['murajaah_lembar'] ?? $targetLog->murajaah_lembar ?? 1.0,
+                'murajaah_required' => true,
+                'murajaah_required_surah_number' => $surah->nomor,
+                'murajaah_required_surah_name' => $surah->nama_latin,
+                'murajaah_required_ayah_start' => $validated['ayat_start'],
+                'murajaah_required_ayah_end' => $validated['ayat_end'],
+                'murajaah_status' => 'submitted_by_parent',
+                'notes_parent' => $validated['notes_parent'] ?? "Pengulangan hafalan mandiri di rumah bersama orang tua ({$parentName}) pukul {$recordTime}",
+                'signature_parent' => $parentName,
+                'status' => 'pending_approval',
+                'metadata' => $mergedMeta,
+            ]);
+
+            $log = $targetLog->fresh();
+        } else {
+            $log = TahfizhDailyLog::create([
+                'student_id' => $student->id,
+                'class_id' => $student->class_id ?? $student->kelas_id,
+                'academic_year_id' => $student->academic_year_id ?? null,
+                'record_date' => $recordDate,
+                'day_name' => $dayName,
+                'hafalan_surah_number' => $surah->nomor,
+                'hafalan_surah_name' => $surah->nama_latin,
+                'hafalan_ayah_start' => $validated['ayat_start'],
+                'hafalan_ayah_end' => $validated['ayat_end'],
+                'hafalan_baris' => $totalAyat,
+                'murajaah_text' => $surahText,
+                'murajaah_lembar' => $validated['murajaah_lembar'] ?? 1.0,
+                'murajaah_required' => true,
+                'murajaah_required_surah_number' => $surah->nomor,
+                'murajaah_required_surah_name' => $surah->nama_latin,
+                'murajaah_required_ayah_start' => $validated['ayat_start'],
+                'murajaah_required_ayah_end' => $validated['ayat_end'],
+                'murajaah_status' => 'submitted_by_parent',
+                'notes_parent' => $validated['notes_parent'] ?? "Pengulangan hafalan mandiri di rumah bersama orang tua ({$parentName}) pukul {$recordTime}",
+                'signature_parent' => $parentName,
+                'status' => 'pending_approval',
+                'metadata' => $metadata,
+            ]);
+        }
 
         return response()->json([
             'success' => true,
             'message' => 'Alhamdulillah, laporan murajaah di rumah berhasil dikirim. Menunggu verifikasi dari Ustadz / Guru Tahfizh.',
             'data' => $log,
         ], 201);
+    }
+
+    /**
+     * Orang tua menandatangani dan memberi tanggapan pada laporan setoran Tahfizh dari guru.
+     */
+    public function signTahfizh(Request $request, string $logId): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user) {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
+        }
+
+        $student = $this->getStudentContext($request);
+        if (! $student) {
+            return response()->json(['success' => false, 'message' => 'Data siswa tidak ditemukan.'], 404);
+        }
+
+        $parent = ParentModel::query()->where('user_id', $user->id)->first();
+        if (! $parent) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Hanya Orang Tua / Wali yang dapat menandatangani laporan Tahfizh.',
+            ], 403);
+        }
+
+        $isLinkedChild = $this->parentStudentsQuery($parent)->whereKey($student->id)->exists();
+        if (! $isLinkedChild) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Anda tidak memiliki hak akses untuk menandatangani laporan Tahfizh santri ini.',
+            ], 403);
+        }
+
+        $log = TahfizhDailyLog::with(['teacher.employee'])
+            ->where('student_id', $student->id)
+            ->find($logId);
+        if (! $log) {
+            return response()->json(['success' => false, 'message' => 'Catatan setoran Tahfizh tidak ditemukan.'], 404);
+        }
+
+        $validated = $request->validate([
+            'notes_parent' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $parentName = $parent->full_name ?? $user->name ?? 'Orang Tua / Wali';
+        $parentNotes = isset($validated['notes_parent']) && trim($validated['notes_parent']) !== ''
+            ? trim($validated['notes_parent'])
+            : ($log->notes_parent ?: null);
+
+        $metadata = is_array($log->metadata) ? $log->metadata : [];
+        $metadata['parent_signed_at'] = now()->toIso8601String();
+        $metadata['parent_signed_by_user_id'] = $user->id;
+        $metadata['parent_signed_by_name'] = $parentName;
+
+        $log->update([
+            'signature_parent' => $parentName,
+            'notes_parent' => $parentNotes,
+            'metadata' => $metadata,
+        ]);
+
+        // Notifikasi balik ke Guru pembina Tahfizh
+        try {
+            $teacherUserId = $log->teacher?->user_id ?? $log->teacher?->employee?->user_id;
+            if ($teacherUserId) {
+                $studentName = $student->full_name ?? $student->nama_lengkap ?? 'Santri';
+                $surahInfo = $log->hafalan_surah_name ?: 'Setoran Tahfizh';
+                $title = 'Laporan Tahfizh Ditandatangani Orang Tua';
+                $body = "{$parentName} telah menandatangani laporan {$surahInfo} ({$studentName})"
+                    . ($parentNotes ? ": \"{$parentNotes}\"" : '.');
+
+                Notification::deliver(
+                    (string) $teacherUserId,
+                    $title,
+                    $body,
+                    'tahfizh',
+                    [
+                        'type' => 'tahfizh_parent_signed',
+                        'tahfizh_log_id' => $log->id,
+                        'student_id' => $student->id,
+                        'notes_parent' => $parentNotes,
+                        'signed_at' => $metadata['parent_signed_at'],
+                    ]
+                );
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Gagal mengirim notifikasi TTD Tahfizh ke guru: ' . $e->getMessage());
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Alhamdulillah, laporan Tahfizh berhasil ditandatangani oleh orang tua.',
+            'data' => $log->fresh(['teacher']),
+        ]);
     }
 
     /**
@@ -5607,8 +6089,8 @@ class StudentParentPortalController extends Controller
         $log->update([
             'status' => 'approved',
             'murajaah_status' => 'approved',
-            'signature_teacher' => $teacherName,
-            'notes_teacher' => $validated['notes_teacher'] ?? null,
+            'signature_teacher' => $log->signature_teacher ?: $teacherName,
+            'notes_teacher' => $validated['notes_teacher'] ?? $log->notes_teacher,
             'metadata' => $meta,
         ]);
 
@@ -5747,9 +6229,41 @@ class StudentParentPortalController extends Controller
             ->latest()
             ->first();
 
+        $gateStatus = $gateRecord ? strtolower($gateRecord->status) : 'belum_hadir';
+        $gateStatusLabel = $gateRecord ? ($gateRecord->status_label ?? ucfirst($gateRecord->status)) : 'Belum Check-in';
+        $gateIsHoliday = false;
+
+        if (! $gateRecord) {
+            $targetDate = Carbon::parse($today);
+            $schoolHoliday = PengumumanSekolah::query()
+                ->where('status_aktif', true)
+                ->where('mulai_tampil', '<=', $today)
+                ->where(function ($sub) use ($today) {
+                    $sub->whereNull('selesai_tampil')->orWhere('selesai_tampil', '>=', $today);
+                })
+                ->where(function ($sub) {
+                    $sub->whereIn('data_tambahan->kategori', ['libur_sekolah', 'libur_semester', 'libur_nasional', 'cuti_bersama', 'libur'])
+                        ->orWhere('judul_pengumuman', 'like', '%libur%');
+                })
+                ->first();
+
+            if ($schoolHoliday) {
+                $gateStatus = 'libur';
+                $gateStatusLabel = str_contains(strtolower($schoolHoliday->judul_pengumuman), 'semester')
+                    ? 'Libur Semester'
+                    : 'Libur Sekolah';
+                $gateIsHoliday = true;
+            } elseif ($targetDate->isWeekend() && ! $this->isStudentBoardingOrScheduledOnDate($student, $targetDate)) {
+                $gateStatus = 'libur';
+                $gateStatusLabel = 'Libur Akhir Pekan';
+                $gateIsHoliday = true;
+            }
+        }
+
         $gateInfo = [
-            'status' => $gateRecord ? strtolower($gateRecord->status) : 'belum_hadir',
-            'status_label' => $gateRecord ? ($gateRecord->status_label ?? ucfirst($gateRecord->status)) : 'Belum Check-in',
+            'status' => $gateStatus,
+            'status_label' => $gateStatusLabel,
+            'is_holiday' => $gateIsHoliday,
             'check_in_time' => $gateRecord?->check_in_time ? Carbon::parse($gateRecord->check_in_time)->format('H:i') : null,
             'check_out_time' => $gateRecord?->check_out_time ? Carbon::parse($gateRecord->check_out_time)->format('H:i') : null,
             'photo_snapshot' => $gateRecord?->photo_snapshot,
@@ -6111,9 +6625,18 @@ class StudentParentPortalController extends Controller
 
         // 3. Sholat Wajib & Sunnah oleh Musyrif Asrama / Ponpes Hari Ini (WorshipAttendanceDetail)
         try {
+            $seenPrayerKeys = [];
             foreach ($worshipDetails as $wd) {
                 if (! $wd->attendance_status) {
                     continue;
+                }
+                $rawPrayerKey = trim($wd->session?->template?->prayer_name ?: ($wd->session?->template?->nama ?: ''));
+                $cleanPrayerKey = strtolower(trim(preg_replace('/\s+(bersama|berjamaah)$/i', '', preg_replace('/^(shalat|sholat)\s+/i', '', $rawPrayerKey))));
+                if ($cleanPrayerKey !== '' && isset($seenPrayerKeys[$cleanPrayerKey])) {
+                    continue;
+                }
+                if ($cleanPrayerKey !== '') {
+                    $seenPrayerKeys[$cleanPrayerKey] = true;
                 }
                 $rawStat = strtolower($wd->attendance_status);
                 $isDone = in_array($rawStat, ['hadir_berjamaah', 'hadir_sendiri', 'hadir', 'selesai']);
@@ -6220,6 +6743,74 @@ class StudentParentPortalController extends Controller
             }
         } catch (\Throwable $e) {}
 
+        // 4b. Ujian Tasmi' / Ujian Tahfizh Sekali Duduk Hari Ini (TahfizhExam)
+        try {
+            if (Schema::hasTable('tahfizh_exams')) {
+                $tasmiTodayList = TahfizhExam::query()
+                    ->with(['examiner:id,name'])
+                    ->where('student_id', $student->id)
+                    ->whereDate('created_at', $today)
+                    ->orderBy('created_at', 'desc')
+                    ->get();
+
+                $examTypeLabels = [
+                    'tasmi_1_juz' => "Tasmi' 1 Juz",
+                    'tasmi_5_juz' => "Tasmi' 5 Juz",
+                    'tasmi_10_juz' => "Tasmi' 10 Juz",
+                    'tasmi_30_juz' => "Tasmi' 30 Juz",
+                    'ujian_tajwid' => 'Ujian Tajwid',
+                ];
+
+                foreach ($tasmiTodayList as $exam) {
+                    $tasmiCarbon = $exam->created_at
+                        ? Carbon::parse($exam->created_at)->timezone('Asia/Jakarta')
+                        : Carbon::parse($today . ' 00:00:00', 'Asia/Jakarta');
+                    $recTime = $tasmiCarbon->format('H:i');
+                    $rawTime = $tasmiCarbon->format('Y-m-d H:i:s');
+
+                    if ($isViewingTodayDate && $tasmiCarbon->gt($nowWib)) {
+                        continue;
+                    }
+
+                    $typeLabel = $examTypeLabels[$exam->exam_type] ?? ucfirst(str_replace('_', ' ', (string) $exam->exam_type));
+                    $parts = [$typeLabel];
+                    if ($exam->juz_number) {
+                        $parts[] = 'Juz ' . $exam->juz_number;
+                    }
+                    if ($exam->tajwid_grade || $exam->makhraj_grade) {
+                        $parts[] = trim(
+                            ($exam->tajwid_grade ? 'Tajwid: ' . $exam->tajwid_grade : '')
+                            . ($exam->tajwid_grade && $exam->makhraj_grade ? ' • ' : '')
+                            . ($exam->makhraj_grade ? 'Makhraj: ' . $exam->makhraj_grade : '')
+                        );
+                    }
+
+                    $scoreLabel = $exam->final_score !== null
+                        ? 'Nilai ' . rtrim(rtrim((string) $exam->final_score, '0'), '.')
+                        : 'Selesai';
+
+                    $activities[] = [
+                        'id' => 'tasmi-' . $exam->id,
+                        'raw_time' => $rawTime,
+                        'type' => 'tahfizh',
+                        'title' => "Ujian Tasmi' Al-Qur'an",
+                        'subtitle' => implode(' • ', $parts),
+                        'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                        'time_label' => $recTime,
+                        'is_past' => ! $isViewingTodayDate,
+                        'badge_label' => $scoreLabel,
+                        'badge_type' => 'green',
+                        'icon' => 'book-open-page-variant',
+                        'icon_bg' => '#F3E8FF',
+                        'icon_color' => '#9333EA',
+                        'screen' => 'Tahfizh',
+                        'verifier_role' => "Musyrif / Penguji Tasmi'",
+                        'verifier_name' => $exam->examiner?->name ?? null,
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {}
+
         // 5. Catatan / Komentar Guru untuk Siswa Hari Ini (StudentNote)
         try {
             $teacherNotesToday = StudentNote::query()
@@ -6313,7 +6904,14 @@ class StudentParentPortalController extends Controller
 
         // 7. Pengisian Mutabaah Harian (tampil jika terdapat catatan amalan harian terisi)
         try {
-            if ($mutabaahHeader && ($mutabaahHeader->good_count > 0 || $mutabaahHeader->total_items > 0)) {
+            $hasFilledMutabaah = $mutabaahHeader && (
+                (int) $mutabaahHeader->good_count > 0
+                || (int) $mutabaahHeader->less_count > 0
+                || (int) $mutabaahHeader->not_done_count > 0
+                || (int) $mutabaahHeader->na_count > 0
+                || $mutabaahHeader->score !== null
+            );
+            if ($hasFilledMutabaah) {
                 $mutCarbon = $mutabaahHeader->updated_at 
                     ? Carbon::parse($mutabaahHeader->updated_at)->timezone('Asia/Jakarta') 
                     : ($mutabaahHeader->created_at ? Carbon::parse($mutabaahHeader->created_at)->timezone('Asia/Jakarta') : null);
@@ -6323,27 +6921,474 @@ class StudentParentPortalController extends Controller
                     $recTime = $mutCarbon ? $mutCarbon->format('H:i') : null;
                     $rawTime = $recTime ? ($today . ' ' . $recTime . ':00') : ($today . ' 00:00:00');
 
-                        $activities[] = [
-                            'id' => 'mutabaah-' . $mutabaahHeader->id,
-                            'raw_time' => $rawTime,
-                            'type' => 'mutabaah',
-                            'title' => 'Mengisi mutabaah harian',
-                            'subtitle' => 'Amalan harian siswa (' . (int) $mutabaahHeader->good_count . ' kegiatan terlaksana)',
-                            'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
-                            'time_label' => $recTime,
-                            'is_past' => ! $isViewingTodayDate,
-                            'badge_label' => 'Selesai',
-                            'badge_type' => 'green',
-                            'icon' => 'calendar-check',
-                            'icon_bg' => '#EFF6FF',
-                            'icon_color' => '#3B82F6',
-                            'screen' => 'Mutabaah',
-                        ];
+                    $mutabaahItems = DB::table('mutabaah_daily_details as d')
+                        ->join('mutabaah_agenda_items as a', 'a.id', '=', 'd.agenda_item_id')
+                        ->leftJoin('mutabaah_categories as c', 'c.id', '=', 'a.category_id')
+                        ->where('d.daily_header_id', $mutabaahHeader->id)
+                        ->select(
+                            'a.name',
+                            'a.code',
+                            'c.name as category_name',
+                            'd.status_value',
+                            'd.numeric_value',
+                            'd.text_value',
+                            'd.notes'
+                        )
+                        ->orderBy('c.id')
+                        ->orderBy('a.id')
+                        ->get()
+                        ->map(fn ($it) => [
+                            'name' => $it->name,
+                            'code' => $it->code,
+                            'category_name' => $it->category_name,
+                            'status_value' => $it->status_value,
+                            'numeric_value' => $it->numeric_value,
+                            'text_value' => $it->text_value,
+                            'notes' => $it->notes,
+                        ])
+                        ->values()
+                        ->all();
+
+                    $doneNames = collect($mutabaahItems)
+                        ->filter(fn ($it) => strtolower((string) ($it['status_value'] ?? '')) === 'good')
+                        ->pluck('name')
+                        ->filter()
+                        ->values();
+
+                    if ($doneNames->isNotEmpty()) {
+                        $previewNames = $doneNames->take(3)->implode(', ');
+                        $extraCount = $doneNames->count() - 3;
+                        $mutSubtitle = $extraCount > 0
+                            ? "{$previewNames} (+{$extraCount} agenda lainnya)"
+                            : $previewNames;
+                    } else {
+                        $mutSubtitle = (int) $mutabaahHeader->good_count . ' kegiatan terlaksana';
+                    }
+
+                    $activities[] = [
+                        'id' => 'mutabaah-' . $mutabaahHeader->id,
+                        'raw_time' => $rawTime,
+                        'type' => 'mutabaah',
+                        'title' => 'Mengisi mutabaah harian',
+                        'subtitle' => $mutSubtitle,
+                        'items' => $mutabaahItems,
+                        'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                        'time_label' => $recTime,
+                        'is_past' => ! $isViewingTodayDate,
+                        'badge_label' => 'Selesai',
+                        'badge_type' => 'green',
+                        'icon' => 'calendar-check',
+                        'icon_bg' => '#EFF6FF',
+                        'icon_color' => '#3B82F6',
+                        'screen' => 'Mutabaah',
+                    ];
                     }
                 }
         } catch (\Throwable $e) {}
 
-        // Urutkan descending (kegiatan paling baru di atas) untuk feed realtime orang tua
+        // 7b. Agenda / Kegiatan Terbimbing Hari Ini (Study Tour, Lomba, Safari Ramadhan, dll.)
+        try {
+            $supervisedEventsToday = \App\Models\AcademicCalendarEvent::query()
+                ->where('approval_status', 'approved')
+                ->whereDate('start_date', '<=', $today)
+                ->whereDate('end_date', '>=', $today)
+                ->whereIn('program_type', [$programType, 'all'])
+                ->whereIn('event_kind', ['school_agenda', 'boarding_agenda', 'ramadan_agenda', 'special_event', 'academic_agenda'])
+                ->where(function ($q) use ($student) {
+                    $q->where('scope', 'foundation');
+                    if ($student->unit_id) {
+                        $q->orWhere(function ($u) use ($student) {
+                            $u->where('scope', 'unit')->where('education_unit_id', $student->unit_id);
+                        });
+                    }
+                })
+                ->orderByRaw("CASE WHEN scope = 'unit' THEN 1 ELSE 0 END DESC")
+                ->take(3)
+                ->get();
+
+            foreach ($supervisedEventsToday as $calEvt) {
+                $evtTimeCarbon = $calEvt->start_date ? Carbon::parse($calEvt->start_date)->timezone('Asia/Jakarta') : null;
+                $evtTime = $evtTimeCarbon ? $evtTimeCarbon->format('H:i') : '07:00';
+                $rawTime = $today . ' ' . $evtTime . ':00';
+
+                $badgeLabel = match ($calEvt->event_kind) {
+                    'boarding_agenda' => 'Agenda Asrama',
+                    'ramadan_agenda' => 'Agenda Ramadhan',
+                    'special_event' => 'Kegiatan Khusus',
+                    'academic_agenda' => 'Agenda Akademik',
+                    default => 'Agenda Sekolah',
+                };
+
+                $activities[] = [
+                    'id' => 'cal-event-' . $calEvt->id,
+                    'raw_time' => $rawTime,
+                    'type' => 'kegiatan_luar',
+                    'title' => $calEvt->title,
+                    'subtitle' => $calEvt->description ?: ('Kegiatan terbimbing ' . ($isBoarding ? 'asrama / musyrif' : 'sekolah / guru')),
+                    'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                    'time_label' => $evtTime !== '00:00' ? $evtTime : null,
+                    'is_past' => ! $isViewingTodayDate,
+                    'badge_label' => $badgeLabel,
+                    'badge_type' => 'blue',
+                    'icon' => 'calendar-star',
+                    'icon_bg' => '#EFF6FF',
+                    'icon_color' => '#2563EB',
+                    'screen' => 'Kalender',
+                    'verifier_role' => $isBoarding ? 'Musyrif / Pembina Asrama' : 'Guru Pembimbing / Sekolah',
+                    'verifier_name' => null,
+                ];
+            }
+        } catch (\Throwable $e) {}
+
+        // 7c. Kegiatan di Luar Asrama / Terbimbing Perorangan (DormitoryPermit type = kegiatan_luar)
+        try {
+            $outsideActivitiesToday = \App\Models\DormitoryPermit::query()
+                ->with(['picEmployee:id,nama_lengkap'])
+                ->where('student_id', $student->id)
+                ->where('permit_type', 'kegiatan_luar')
+                ->whereIn('status', ['disetujui', 'approved', 'keluar', 'kembali', 'selesai'])
+                ->where(function ($q) use ($today) {
+                    $q->where(function ($sq) use ($today) {
+                        $sq->whereDate('scheduled_departure_at', '<=', $today)
+                           ->whereDate('scheduled_return_at', '>=', $today);
+                    })->orWhereDate('created_at', $today);
+                })
+                ->latest('created_at')
+                ->take(3)
+                ->get();
+
+            foreach ($outsideActivitiesToday as $actPermit) {
+                $depCarbon = $actPermit->scheduled_departure_at
+                    ? Carbon::parse($actPermit->scheduled_departure_at)->timezone('Asia/Jakarta')
+                    : null;
+                $retCarbon = $actPermit->scheduled_return_at
+                    ? Carbon::parse($actPermit->scheduled_return_at)->timezone('Asia/Jakarta')
+                    : null;
+                $createdCarbon = $actPermit->created_at
+                    ? Carbon::parse($actPermit->created_at)->timezone('Asia/Jakarta')
+                    : null;
+                $sortCarbon = ($createdCarbon && $createdCarbon->toDateString() === $today)
+                    ? $createdCarbon
+                    : ($depCarbon ?: Carbon::parse($today . ' 07:00:00', 'Asia/Jakarta'));
+                $depTime = $depCarbon ? $depCarbon->format('H:i') : '07:00';
+                $retTime = $retCarbon ? $retCarbon->format('H:i') : null;
+                $rawTime = $sortCarbon->format('Y-m-d H:i:s');
+
+                $picLabel = $actPermit->pic_name ?: $actPermit->picEmployee?->nama_lengkap ?: $actPermit->picEmployee?->full_name ?: 'Musyrif / Guru';
+                $timeRangeLabel = $retTime ? "{$depTime} – {$retTime} WIB" : "{$depTime} WIB";
+                $subtitleParts = array_filter([
+                    "PJ: {$picLabel}",
+                    "Jam: {$timeRangeLabel}",
+                    $actPermit->notes ? trim((string) $actPermit->notes) : null,
+                ]);
+
+                $activities[] = [
+                    'id' => 'outside-act-' . $actPermit->id,
+                    'raw_time' => $rawTime,
+                    'type' => 'kegiatan_luar',
+                    'title' => $actPermit->destination ?: 'Kegiatan di Luar Asrama',
+                    'subtitle' => implode(' · ', $subtitleParts),
+                    'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                    'time_label' => $depTime,
+                    'is_past' => ! $isViewingTodayDate,
+                    'badge_label' => 'Kegiatan Luar',
+                    'badge_type' => 'blue',
+                    'icon' => 'account-tie',
+                    'icon_bg' => '#ECFDF5',
+                    'icon_color' => '#059669',
+                    'screen' => 'Mutabaah',
+                    'verifier_role' => 'Penanggung Jawab',
+                    'verifier_name' => $picLabel,
+                ];
+            }
+        } catch (\Throwable $e) {}
+
+        // 8. Penilaian / Nilai Akademik yang Diinput Guru Hari Ini (StudentGrade)
+        try {
+            $gradesToday = StudentGrade::query()
+                ->with(['subject'])
+                ->where('student_id', $student->id)
+                ->whereDate('updated_at', $today)
+                ->latest('updated_at')
+                ->take(5)
+                ->get();
+
+            foreach ($gradesToday as $grade) {
+                $gradeCarbon = Carbon::parse($grade->updated_at ?? $grade->created_at)->timezone('Asia/Jakarta');
+                if ($isViewingTodayDate && $gradeCarbon->gt($nowWib)) {
+                    continue;
+                }
+                $recTime = $gradeCarbon->format('H:i');
+                $subjectName = $grade->subject?->name ?? $grade->subject?->nama ?? 'Mata Pelajaran';
+                $activities[] = [
+                    'id' => 'grade-' . $grade->id,
+                    'raw_time' => $gradeCarbon->format('Y-m-d H:i:s'),
+                    'type' => 'nilai',
+                    'title' => 'Penilaian ' . $subjectName,
+                    'subtitle' => $grade->notes ? ('Catatan: ' . $grade->notes) : 'Nilai evaluasi mata pelajaran telah diperbarui guru.',
+                    'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                    'time_label' => $recTime,
+                    'is_past' => ! $isViewingTodayDate,
+                    'badge_label' => 'Dinilai',
+                    'badge_type' => 'blue',
+                    'icon' => 'chart-box-outline',
+                    'icon_bg' => '#F5F3FF',
+                    'icon_color' => '#7C3AED',
+                    'screen' => 'Nilai',
+                    'verifier_role' => 'Guru Pengampu ' . $subjectName,
+                ];
+            }
+        } catch (\Throwable $e) {}
+
+        // 9. Catatan Kedisiplinan Baik & Pembinaan (Tanpa Menampilkan Nilai Poin)
+        try {
+            $disciplineToday = StudentPointTransaction::query()
+                ->with(['category', 'reportedBy:id,name'])
+                ->where('student_id', $student->id)
+                ->whereDate('transaction_date', $today)
+                ->latest('created_at')
+                ->take(5)
+                ->get();
+
+            foreach ($disciplineToday as $trx) {
+                $trxCarbon = Carbon::parse($trx->created_at ?? ($today . ' 08:00:00'))->timezone('Asia/Jakarta');
+                if ($isViewingTodayDate && $trxCarbon->gt($nowWib)) {
+                    continue;
+                }
+                $recTime = $trx->created_at ? $trxCarbon->format('H:i') : null;
+                $rawTime = $recTime ? ($today . ' ' . $recTime . ':00') : ($today . ' 00:00:00');
+                $isPositive = (int) $trx->points > 0;
+                $categoryName = $trx->category?->name ?? $trx->category?->nama ?? null;
+                $noteText = trim((string) ($trx->description ?: ($trx->direct_consequence_notes ?: '')));
+
+                $activities[] = [
+                    'id' => 'discipline-' . $trx->id,
+                    'raw_time' => $rawTime,
+                    'type' => 'kedisiplinan',
+                    'title' => ($isPositive ? 'Kedisiplinan Baik' : 'Catatan Pembinaan') . ($categoryName ? ': ' . $categoryName : ''),
+                    'subtitle' => $noteText !== '' ? $noteText : ($isPositive ? 'Apresiasi sikap & kedisiplinan siswa di sekolah.' : 'Catatan pembinaan kedisiplinan siswa.'),
+                    'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                    'time_label' => $recTime,
+                    'is_past' => ! $isViewingTodayDate,
+                    'badge_label' => $isPositive ? 'Kedisiplinan Baik' : 'Pembinaan',
+                    'badge_type' => $isPositive ? 'green' : 'amber',
+                    'icon' => $isPositive ? 'shield-check' : 'shield-alert-outline',
+                    'icon_bg' => $isPositive ? '#ECFDF5' : '#FFFBEB',
+                    'icon_color' => $isPositive ? '#059669' : '#D97706',
+                    'screen' => 'Pelanggaran',
+                    'verifier_role' => $trx->recorder_role ?: 'Guru / Pembina Kedisiplinan',
+                    'verifier_name' => $trx->reportedBy?->name,
+                ];
+            }
+        } catch (\Throwable $e) {}
+
+        // 10. Perizinan Keluar / Kembali Asrama
+        try {
+            $permitsToday = DormitoryPermit::query()
+                ->where('student_id', $student->id)
+                ->where('permit_type', '!=', 'kegiatan_luar')
+                ->where(function ($q) use ($today) {
+                    $q->whereDate('actual_departure_at', $today)
+                        ->orWhereDate('actual_return_at', $today)
+                        ->orWhereDate('created_at', $today);
+                })
+                ->latest('updated_at')
+                ->take(3)
+                ->get();
+
+            foreach ($permitsToday as $permit) {
+                $eventTime = $permit->actual_return_at ?: ($permit->actual_departure_at ?: $permit->created_at);
+                $permitCarbon = Carbon::parse($eventTime)->timezone('Asia/Jakarta');
+                if ($isViewingTodayDate && $permitCarbon->gt($nowWib)) {
+                    continue;
+                }
+                $recTime = $permitCarbon->format('H:i');
+                $isReturned = ! empty($permit->actual_return_at) && Carbon::parse($permit->actual_return_at)->toDateString() === $today;
+                $isDeparted = ! $isReturned && ! empty($permit->actual_departure_at) && Carbon::parse($permit->actual_departure_at)->toDateString() === $today;
+
+                $activities[] = [
+                    'id' => 'dorm-permit-' . $permit->id,
+                    'raw_time' => $permitCarbon->format('Y-m-d H:i:s'),
+                    'type' => 'perizinan_asrama',
+                    'title' => $isReturned
+                        ? 'Santri kembali ke asrama'
+                        : ($isDeparted ? 'Santri izin keluar asrama' : 'Pengajuan izin asrama'),
+                    'subtitle' => $permit->destination ? ('Tujuan: ' . $permit->destination) : 'Aktivitas perizinan asrama tercatat.',
+                    'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                    'time_label' => $recTime,
+                    'is_past' => ! $isViewingTodayDate,
+                    'badge_label' => $isReturned ? 'Kembali' : ($isDeparted ? 'Keluar' : ucfirst((string) ($permit->status ?? 'Proses'))),
+                    'badge_type' => $isReturned ? 'green' : 'amber',
+                    'icon' => 'home-account',
+                    'icon_bg' => '#EFF6FF',
+                    'icon_color' => '#0284C7',
+                    'screen' => 'Perizinan',
+                    'verifier_role' => 'Musyrif / Wali Asrama',
+                ];
+            }
+        } catch (\Throwable $e) {}
+
+        // 11. Materi Pembelajaran Baru Diterbitkan Hari Ini (LmsMateri)
+        if (! empty($studentClasses)) {
+            try {
+                $materialsToday = LmsMateri::query()
+                    ->with(['subject:id,name,nama_mapel', 'guru:id,nama_lengkap'])
+                    ->where('is_published', true)
+                    ->whereHas('modulAjar', function ($mq) use ($studentClasses) {
+                        $mq->whereIn('kelas_id', $studentClasses)
+                           ->orWhereIn('rombel_id', $studentClasses);
+                    })
+                    ->where(function ($q) use ($today) {
+                        $q->whereDate('tanggal_publish', $today)
+                          ->orWhere(function ($sq) use ($today) {
+                              $sq->whereNull('tanggal_publish')->whereDate('created_at', $today);
+                          });
+                    })
+                    ->latest('created_at')
+                    ->take(5)
+                    ->get();
+
+                foreach ($materialsToday as $mat) {
+                    $matTime = $mat->tanggal_publish ?: $mat->created_at;
+                    $matCarbon = Carbon::parse($matTime ?: ($today . ' 07:30:00'))->timezone('Asia/Jakarta');
+                    if ($isViewingTodayDate && $matCarbon->gt($nowWib)) {
+                        continue;
+                    }
+                    $recTime = $matCarbon->format('H:i');
+                    $subjectName = $mat->subject?->nama_mapel ?: ($mat->subject?->name ?: 'Mata Pelajaran');
+                    $pekanBadge = $mat->urutan ? ('Pekan ' . str_pad((string) $mat->urutan, 2, '0', STR_PAD_LEFT)) : 'Materi';
+
+                    $activities[] = [
+                        'id' => 'materi-' . $mat->id,
+                        'raw_time' => $matCarbon->format('Y-m-d H:i:s'),
+                        'type' => 'materi',
+                        'title' => 'Materi Baru: ' . $subjectName,
+                        'subtitle' => ($mat->topik ? ($mat->topik . ' — ') : '') . $mat->judul,
+                        'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                        'time_label' => $recTime,
+                        'is_past' => ! $isViewingTodayDate,
+                        'badge_label' => $pekanBadge,
+                        'badge_type' => 'green',
+                        'icon' => 'book-open-variant',
+                        'icon_bg' => '#ECFDF5',
+                        'icon_color' => '#059669',
+                        'screen' => 'Materi',
+                        'verifier_role' => 'Guru Mata Pelajaran',
+                        'verifier_name' => $mat->guru?->nama_lengkap,
+                    ];
+                }
+            } catch (\Throwable $e) {}
+        }
+
+        // 12. Log Kesehatan & Klinik Asrama Hari Ini (ClinicLog)
+        try {
+            if (Schema::hasTable('clinic_logs')) {
+                $clinicStatusMap = [
+                    'rawat_jalan' => 'Rawat Jalan di Kamar',
+                    'istirahat_uksh' => 'Istirahat di UKS Asrama',
+                    'dirujuk_rs' => 'Dirujuk ke RS/Klinik',
+                    'sembuh' => 'Sembuh',
+                ];
+                $clinicLogsToday = ClinicLog::query()
+                    ->with(['handledBy:id,name'])
+                    ->where('student_id', $student->id)
+                    ->whereDate('created_at', $today)
+                    ->orderByDesc('created_at')
+                    ->take(5)
+                    ->get();
+
+                foreach ($clinicLogsToday as $cLog) {
+                    $cCarbon = $cLog->created_at
+                        ? Carbon::parse($cLog->created_at)->timezone('Asia/Jakarta')
+                        : Carbon::parse($today . ' 00:00:00', 'Asia/Jakarta');
+                    if ($isViewingTodayDate && $cCarbon->gt($nowWib)) {
+                        continue;
+                    }
+                    $rawStatus = (string) ($cLog->status ?? 'istirahat');
+                    $statusLabel = $clinicStatusMap[$rawStatus] ?? ucwords(str_replace('_', ' ', $rawStatus));
+                    $obatPart = ($cLog->medicine_given && $cLog->medicine_given !== '-') ? (' • Obat: ' . $cLog->medicine_given) : '';
+
+                    $activities[] = [
+                        'id' => 'clinic-' . $cLog->id,
+                        'raw_time' => $cCarbon->format('Y-m-d H:i:s'),
+                        'type' => 'kesehatan',
+                        'title' => 'Log Kesehatan & Klinik Asrama',
+                        'subtitle' => 'Keluhan: ' . ($cLog->symptoms ?: '-') . $obatPart,
+                        'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                        'time_label' => $cCarbon->format('H:i'),
+                        'is_past' => ! $isViewingTodayDate,
+                        'badge_label' => $statusLabel,
+                        'badge_type' => $rawStatus === 'sembuh' ? 'green' : ($rawStatus === 'dirujuk_rs' ? 'red' : 'amber'),
+                        'icon' => 'heart-pulse',
+                        'icon_bg' => '#FFF1F2',
+                        'icon_color' => '#E11D48',
+                        'screen' => 'Kesehatan',
+                        'verifier_role' => 'Musyrif / Petugas UKS',
+                        'verifier_name' => $cLog->handledBy?->name ?? null,
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {}
+
+        // 13. Log Penitipan Barang Berharga Asrama Hari Ini (DormitoryDeposit)
+        try {
+            if (Schema::hasTable('dormitory_deposits')) {
+                $depositTypeMap = [
+                    'smartphone' => 'Smartphone / HP',
+                    'laptop' => 'Laptop / Notebook',
+                    'tablet' => 'Tablet / iPad',
+                    'elektronik_lain' => 'Barang Lainnya / Custom',
+                ];
+                $depositsToday = DormitoryDeposit::query()
+                    ->where('student_id', $student->id)
+                    ->where(function ($q) use ($today) {
+                        $q->whereDate('deposited_at', $today)
+                            ->orWhereDate('retrieved_at', $today)
+                            ->orWhereDate('created_at', $today);
+                    })
+                    ->orderByDesc('updated_at')
+                    ->take(5)
+                    ->get();
+
+                foreach ($depositsToday as $dep) {
+                    $depTime = $dep->retrieved_at ?: ($dep->created_at ?: $dep->deposited_at);
+                    $depCarbon = $depTime
+                        ? Carbon::parse($depTime)->timezone('Asia/Jakarta')
+                        : Carbon::parse($today . ' 00:00:00', 'Asia/Jakarta');
+                    if ($isViewingTodayDate && $depCarbon->gt($nowWib)) {
+                        continue;
+                    }
+                    $isRetrieved = $dep->status === 'retrieved';
+                    $typeLabel = $depositTypeMap[$dep->item_type] ?? ucwords(str_replace('_', ' ', (string) $dep->item_type));
+                    $serialPart = ($dep->serial_number && $dep->serial_number !== '-') ? (' • SN/Merk: ' . $dep->serial_number) : '';
+
+                    $activities[] = [
+                        'id' => 'deposit-' . $dep->id,
+                        'raw_time' => $depCarbon->format('Y-m-d H:i:s'),
+                        'type' => 'titipan',
+                        'title' => $isRetrieved ? 'Pengambilan Barang Titipan' : 'Penitipan Barang Asrama',
+                        'subtitle' => ($dep->item_name ?: $typeLabel) . " ({$typeLabel})" . $serialPart,
+                        'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                        'time_label' => $depCarbon->format('H:i'),
+                        'is_past' => ! $isViewingTodayDate,
+                        'badge_label' => $isRetrieved ? 'Sudah Diambil' : 'Dititipkan',
+                        'badge_type' => $isRetrieved ? 'green' : 'blue',
+                        'icon' => 'cellphone-lock',
+                        'icon_bg' => '#E0F2FE',
+                        'icon_color' => '#0284C7',
+                        'screen' => 'Mutabaah',
+                        'verifier_role' => 'Musyrif Asrama',
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {}
+
+        // Hapus duplikat berdasarkan ID lalu urutkan descending (kegiatan paling baru di atas)
+        $activities = collect($activities)
+            ->unique('id')
+            ->values()
+            ->all();
+
         usort($activities, function ($a, $b) {
             return strcmp($b['raw_time'] ?? '', $a['raw_time'] ?? '');
         });
@@ -6399,7 +7444,10 @@ class StudentParentPortalController extends Controller
         // 1. Transaksi Poin Siswa (Pelanggaran & Prestasi)
         $transactions = StudentPointTransaction::with(['category', 'reportedBy:id,name'])
             ->where('student_id', $student->id)
-            ->when($activeYear, fn ($q) => $q->where('academic_year_id', $activeYear->id))
+            ->when($activeYear, fn ($q) => $q->where(function ($yq) use ($activeYear) {
+                $yq->where('academic_year_id', $activeYear->id)
+                   ->orWhereNull('academic_year_id');
+            }))
             ->orderByDesc('transaction_date')
             ->latest('created_at')
             ->get();

@@ -96,6 +96,7 @@ class RolePermissionSeeder extends Seeder
             'master.delete',
             'academic.view',
             'academic.manage',
+            'academic.calendar.approve',
             'attendance.view',
             'attendance.manage',
             'worship_attendance.view',
@@ -661,6 +662,13 @@ class RolePermissionSeeder extends Seeder
                 $globalPersonnelPermissions,
             )));
         }
+        foreach (['Pengurus Yayasan', 'pengurus_yayasan', 'Ketua Yayasan', 'ketua_yayasan'] as $yayasanApprover) {
+            $rolePermissionMap[$yayasanApprover] = array_values(array_unique(array_merge(
+                $rolePermissionMap[$yayasanApprover] ?? ['dashboard.view'],
+                ['academic.calendar.approve'],
+            )));
+        }
+
         $principalMasterPermissions = [
             'sistem.master_data',
             'employee.view', 'employee.view_all', 'employee.create', 'employee.update', 'employee.delete', 'employee.export', 'employee.import',
@@ -812,7 +820,11 @@ class RolePermissionSeeder extends Seeder
                 $rolePermissionMap[$roleName] ?? ['dashboard.view'],
                 $teacherPortalCommon,
                 $teacherAcademicPermissions,
-                ['discipline.point.view', 'discipline.point.manage'],
+                [
+                    'teacher.tahfizh.view', 'teacher.tahfizh.create', 'teacher.tahfizh.update',
+                    'teacher.mutabaah.view', 'teacher.mutabaah.create', 'teacher.mutabaah.update',
+                    'discipline.point.view', 'discipline.point.manage',
+                ],
             )));
         }
 
@@ -821,8 +833,12 @@ class RolePermissionSeeder extends Seeder
                 $rolePermissionMap[$roleName] ?? ['dashboard.view'],
                 $teacherPortalCommon,
                 $teacherAcademicPermissions,
-                ['homeroom_attendance.verify_permission',
-                    'discipline.point.view', 'discipline.point.manage'],
+                [
+                    'homeroom_attendance.verify_permission',
+                    'teacher.tahfizh.view', 'teacher.tahfizh.create', 'teacher.tahfizh.update',
+                    'teacher.mutabaah.view', 'teacher.mutabaah.create', 'teacher.mutabaah.update',
+                    'discipline.point.view', 'discipline.point.manage',
+                ],
             )));
         }
 

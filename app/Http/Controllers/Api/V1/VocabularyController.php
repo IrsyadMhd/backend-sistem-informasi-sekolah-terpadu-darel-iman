@@ -294,7 +294,7 @@ class VocabularyController extends Controller
         }
 
         $query = StudentVocabularySubmission::with([
-            'student:id,name,nisn,class_id',
+            'student:id,full_name,nisn,class_id,kelas_id',
             'vocabulary:id,word,translation,language,theme',
             'teacher:id,name',
             'unit:id,name',

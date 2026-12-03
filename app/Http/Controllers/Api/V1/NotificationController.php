@@ -111,4 +111,78 @@ class NotificationController extends Controller
         ]);
     }
 
+    /**
+     * Daftarkan atau perbarui Expo Push Token perangkat untuk user yang sedang login.
+     */
+    public function registerPushToken(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'token'    => 'required|string|max:255',
+            'platform' => 'nullable|string|max:32',
+        ]);
+
+        $user = $request->user();
+        $meta = is_array($user->metadata) ? $user->metadata : [];
+        $tokens = collect(is_array($meta['push_tokens'] ?? null) ? $meta['push_tokens'] : [])
+            ->filter(fn ($item) => is_array($item) && ! empty($item['token']) && $item['token'] !== $validated['token'])
+            ->values();
+
+        $tokens->push([
+            'token'      => $validated['token'],
+            'platform'   => $validated['platform'] ?? 'android',
+            'updated_at' => now()->toIso8601String(),
+        ]);
+
+        // Simpan maksimal 5 perangkat terbaru per user
+        $meta['push_tokens'] = $tokens->slice(-5)->values()->all();
+        $user->update(['metadata' => $meta]);
+
+        return response()->json([
+            'status'  => 'success',
+            'message' => 'Push token perangkat berhasil didaftarkan.',
+        ]);
+    }
+
+    /**
+     * Hapus Expo Push Token saat user logout atau menonaktifkan notifikasi perangkat.
+     */
+    public function unregisterPushToken(Request $request): JsonResponse
+    {
+        $token = trim((string) $request->input('token', ''));
+        $user = $request->user();
+        $meta = is_array($user->metadata) ? $user->metadata : [];
+        $existing = is_array($meta['push_tokens'] ?? null) ? $meta['push_tokens'] : [];
+
+        if ($token !== '') {
+            $meta['push_tokens'] = collect($existing)
+                ->filter(fn ($item) => is_array($item) && ($item['token'] ?? '') !== $token)
+                ->values()
+                ->all();
+            $user->update(['metadata' => $meta]);
+        }
+
+        return response()->json([
+            'status'  => 'success',
+            'message' => 'Push token perangkat dihapus.',
+        ]);
+    }
+
+    /**
+     * Kembalikan konfigurasi langganan self-hosted ntfy untuk user login (tanpa Firebase).
+     */
+    public function ntfySubscription(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'enabled' => \App\Services\NtfyPushService::isEnabled(),
+                'base_url' => \App\Services\NtfyPushService::baseUrl(),
+                'topic' => \App\Services\NtfyPushService::topicForUser((string) $user->id),
+                'token' => \App\Services\NtfyPushService::authToken() !== '' ? \App\Services\NtfyPushService::authToken() : null,
+            ],
+        ]);
+    }
+
 }

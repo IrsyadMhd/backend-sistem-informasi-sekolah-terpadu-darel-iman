@@ -99,7 +99,11 @@ class AttendanceAccessService
             ->when($activeAcademicYearId, fn ($q) => $q->where(fn ($sub) => $sub->where('academic_year_id', $activeAcademicYearId)->orWhereNull('academic_year_id')))
             ->where(function (Builder $query) use ($employee, $user) {
                 if ($employee) {
-                    $query->where('employee_id', $employee->id);
+                    $query->where('employee_id', $employee->id)
+                        ->orWhereIn('id', \App\Models\LessonAttendanceSession::query()
+                            ->where('substitute_employee_id', $employee->id)
+                            ->whereDate('attendance_date', now()->toDateString())
+                            ->select('schedule_id'));
                 }
                 $query->orWhereHas('teacher', fn (Builder $q) => $q->where('user_id', $user->id));
             });

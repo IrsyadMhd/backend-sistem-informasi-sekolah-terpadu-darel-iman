@@ -33,6 +33,29 @@ class MutabaahAnalyticsService
         ")->first();
         $filled = (int) ($todayStats->total ?? 0);
 
+        $weekStartStr = Carbon::now('Asia/Jakarta')->startOfWeek()->toDateString();
+        $weekEndStr = Carbon::now('Asia/Jakarta')->endOfWeek()->toDateString();
+        $evalStats = DB::query()
+            ->fromSub(
+                DB::table('students as s')
+                    ->leftJoin('mutabaah_daily_headers as h', function ($join) use ($weekStartStr, $weekEndStr) {
+                        $join->on('h.student_id', '=', 's.id')
+                            ->whereNull('h.deleted_at')
+                            ->whereBetween('h.activity_date', [$weekStartStr, $weekEndStr]);
+                    })
+                    ->whereIn('s.id', (clone $studentQuery)->select('students.id'))
+                    ->selectRaw('s.id, COALESCE(ROUND(AVG(h.score), 2), 0) as avg_week')
+                    ->groupBy('s.id'),
+                'stu_eval'
+            )
+            ->selectRaw('
+                COUNT(*) as total,
+                COUNT(*) FILTER (WHERE avg_week >= 85) as meeting_target,
+                COUNT(*) FILTER (WHERE avg_week >= 60 AND avg_week < 85) as needing_guidance,
+                COUNT(*) FILTER (WHERE avg_week < 60) as critical
+            ')
+            ->first();
+
         return [
             'filters' => ['from' => $from->toDateString(), 'to' => $to->toDateString()],
             'kpis' => [
@@ -41,6 +64,10 @@ class MutabaahAnalyticsService
                 'not_signed' => max(0, (int) ($todayStats->finalized ?? 0) - (int) ($todayStats->signed ?? 0)),
                 'active_supervisors' => $this->activeSupervisors($filters, $to),
                 'active_templates' => $this->activeTemplates($filters, $to),
+                'meeting_target' => (int) ($evalStats->meeting_target ?? 0),
+                'needing_guidance' => (int) ($evalStats->needing_guidance ?? 0),
+                'critical' => (int) ($evalStats->critical ?? 0),
+                'evaluated_total' => (int) ($evalStats->total ?? $studentCount),
             ],
             'charts' => [
                 'weekly_progress' => $this->weeklyProgress($headers),
@@ -104,6 +131,14 @@ class MutabaahAnalyticsService
                 ->where('full_name', 'ilike', "%{$search}%")
                 ->orWhere('nis', 'ilike', "%{$search}%")));
 
+        $anchorInput = $filters['date'] ?? $filters['date_to'] ?? null;
+        $anchorDate = ! empty($anchorInput)
+            ? Carbon::parse($anchorInput, 'Asia/Jakarta')
+            : Carbon::now('Asia/Jakarta');
+        $todayStr = $anchorDate->toDateString();
+        $weekStartStr = $anchorDate->copy()->startOfWeek()->toDateString();
+        $weekEndStr = $anchorDate->copy()->endOfWeek()->toDateString();
+
         $studentQuery = DB::table('students as s')
             ->leftJoin('classes as c', 'c.id', '=', 's.class_id')
             ->leftJoin('tbl_kelas as tk', 'tk.id', '=', 's.kelas_id')
@@ -120,23 +155,62 @@ class MutabaahAnalyticsService
                     }
                 }
             })
+            ->leftJoin('mutabaah_supervisor_assignments as sa', 'sa.id', '=', 'h.supervisor_assignment_id')
+            ->leftJoin('employees as sup_emp', 'sup_emp.id', '=', 'sa.employee_id')
             ->whereIn('s.id', $eligibleStudents->select('students.id'))
             ->when(($filters['signature_status'] ?? '') === 'signed', fn ($q) => $q->where('h.status', 'parent_signed'))
             ->when(($filters['signature_status'] ?? '') === 'unsigned', fn ($q) => $q->where('h.status', '!=', 'parent_signed'));
 
+        $supervisorSelect = "COALESCE(
+            MAX(sup_emp.nama_lengkap),
+            (
+                SELECT e2.nama_lengkap
+                FROM mutabaah_supervisor_assignments sa2
+                JOIN employees e2 ON e2.id = sa2.employee_id
+                WHERE sa2.deleted_at IS NULL
+                  AND sa2.status = 'active'
+                  AND (
+                      sa2.kelas_id = s.kelas_id
+                      OR sa2.rombel_id = COALESCE(s.kelas_id, s.class_id)
+                      OR (sa2.rombel_id IS NULL AND sa2.kelas_id IS NULL AND sa2.education_unit_id = COALESCE(s.unit_id, tk.unit_pendidikan_id))
+                  )
+                ORDER BY CASE WHEN sa2.kelas_id IS NOT NULL OR sa2.rombel_id IS NOT NULL THEN 0 ELSE 1 END, sa2.start_date DESC
+                LIMIT 1
+            ),
+            '-'
+        ) supervisor";
+
+        $evalCat = $filters['evaluation_category'] ?? null;
+        $evalHavingSql = match ($evalCat) {
+            'target_met' => 'COALESCE(ROUND(AVG(h.score) FILTER (WHERE h.activity_date BETWEEN ? AND ?), 2), 0) >= 85',
+            'needing_guidance' => 'COALESCE(ROUND(AVG(h.score) FILTER (WHERE h.activity_date BETWEEN ? AND ?), 2), 0) >= 60 AND COALESCE(ROUND(AVG(h.score) FILTER (WHERE h.activity_date BETWEEN ? AND ?), 2), 0) < 85',
+            'critical' => 'COALESCE(ROUND(AVG(h.score) FILTER (WHERE h.activity_date BETWEEN ? AND ?), 2), 0) < 60',
+            default => null,
+        };
+        $evalHavingBindings = match ($evalCat) {
+            'target_met', 'critical' => [$weekStartStr, $weekEndStr],
+            'needing_guidance' => [$weekStartStr, $weekEndStr, $weekStartStr, $weekEndStr],
+            default => [],
+        };
+
         if (! $hasAgendaFilter) {
             $studentRows = $studentQuery
                 ->selectRaw("s.id, s.full_name, s.nis, COALESCE(tk.nama_kelas, c.name, '-') class_name, COALESCE(u.name, 'Unit belum ditentukan') unit_name,
+                    {$supervisorSelect},
                     COALESCE(SUM(h.good_count), 0) good,
                     COALESCE(SUM(h.less_count), 0) less,
                     COALESCE(SUM(h.not_done_count), 0) not_done,
                     COALESCE(SUM(h.na_count), 0) na,
                     COALESCE(ROUND(AVG(h.score),2), 0) progress,
-                    CASE WHEN COUNT(DISTINCT h.id) > 0
-                        AND MIN(CASE WHEN h.status IN ('finalized','parent_reviewed','parent_signed') THEN 1 ELSE 0 END) = 1
+                    COALESCE(ROUND(AVG(h.score) FILTER (WHERE h.activity_date = ?), 2), 0) progress_today,
+                    COALESCE(ROUND(AVG(h.score) FILTER (WHERE h.activity_date BETWEEN ? AND ?), 2), 0) progress_week,
+                    MAX(CASE WHEN h.activity_date = ? THEN h.status ELSE NULL END) today_status,
+                    CASE WHEN COUNT(DISTINCT CASE WHEN h.activity_date = ? THEN h.id END) > 0
+                        AND MIN(CASE WHEN h.activity_date = ? THEN (CASE WHEN h.status IN ('finalized','parent_reviewed','parent_signed') THEN 1 ELSE 0 END) END) = 1
                         THEN 1 ELSE 0 END finalized,
-                    COUNT(DISTINCT CASE WHEN h.status = 'parent_signed' THEN h.id END) > 0 parent_signed")
-                ->groupBy('s.id', 's.full_name', 's.nis', 'tk.nama_kelas', 'c.name', 'u.name')
+                    COUNT(DISTINCT CASE WHEN h.status = 'parent_signed' THEN h.id END) > 0 parent_signed", [$todayStr, $weekStartStr, $weekEndStr, $todayStr, $todayStr, $todayStr])
+                ->groupBy('s.id', 's.full_name', 's.nis', 'tk.nama_kelas', 'c.name', 'u.name', 's.kelas_id', 's.class_id', 's.unit_id', 'tk.unit_pendidikan_id')
+                ->when($evalHavingSql, fn ($q) => $q->havingRaw($evalHavingSql, $evalHavingBindings))
                 ->orderBy($filters['sort'] ?? 's.full_name', ($filters['direction'] ?? 'asc') === 'desc' ? 'desc' : 'asc')
                 ->paginate(min((int) ($filters['per_page'] ?? 15), 100));
         } else {
@@ -146,16 +220,21 @@ class MutabaahAnalyticsService
                         ->where('d.agenda_item_id', $filters['agenda_item_id']);
                 })
                 ->selectRaw("s.id, s.full_name, s.nis, COALESCE(tk.nama_kelas, c.name, '-') class_name, COALESCE(u.name, 'Unit belum ditentukan') unit_name,
+                    {$supervisorSelect},
                     COUNT(DISTINCT d.id) FILTER (WHERE d.status_value='good') good,
                     COUNT(DISTINCT d.id) FILTER (WHERE d.status_value='less') less,
                     COUNT(DISTINCT d.id) FILTER (WHERE d.status_value='not_done') not_done,
                     COUNT(DISTINCT d.id) FILTER (WHERE d.status_value='na') na,
                     COALESCE(ROUND(AVG(h.score),2), 0) progress,
-                    CASE WHEN COUNT(DISTINCT h.id) > 0
-                        AND MIN(CASE WHEN h.status IN ('finalized','parent_reviewed','parent_signed') THEN 1 ELSE 0 END) = 1
+                    COALESCE(ROUND(AVG(h.score) FILTER (WHERE h.activity_date = ?), 2), 0) progress_today,
+                    COALESCE(ROUND(AVG(h.score) FILTER (WHERE h.activity_date BETWEEN ? AND ?), 2), 0) progress_week,
+                    MAX(CASE WHEN h.activity_date = ? THEN h.status ELSE NULL END) today_status,
+                    CASE WHEN COUNT(DISTINCT CASE WHEN h.activity_date = ? THEN h.id END) > 0
+                        AND MIN(CASE WHEN h.activity_date = ? THEN (CASE WHEN h.status IN ('finalized','parent_reviewed','parent_signed') THEN 1 ELSE 0 END) END) = 1
                         THEN 1 ELSE 0 END finalized,
-                    COUNT(DISTINCT CASE WHEN h.status = 'parent_signed' THEN h.id END) > 0 parent_signed")
-                ->groupBy('s.id', 's.full_name', 's.nis', 'tk.nama_kelas', 'c.name', 'u.name')
+                    COUNT(DISTINCT CASE WHEN h.status = 'parent_signed' THEN h.id END) > 0 parent_signed", [$todayStr, $weekStartStr, $weekEndStr, $todayStr, $todayStr, $todayStr])
+                ->groupBy('s.id', 's.full_name', 's.nis', 'tk.nama_kelas', 'c.name', 'u.name', 's.kelas_id', 's.class_id', 's.unit_id', 'tk.unit_pendidikan_id')
+                ->when($evalHavingSql, fn ($q) => $q->havingRaw($evalHavingSql, $evalHavingBindings))
                 ->orderBy($filters['sort'] ?? 's.full_name', ($filters['direction'] ?? 'asc') === 'desc' ? 'desc' : 'asc')
                 ->paginate(min((int) ($filters['per_page'] ?? 15), 100));
         }

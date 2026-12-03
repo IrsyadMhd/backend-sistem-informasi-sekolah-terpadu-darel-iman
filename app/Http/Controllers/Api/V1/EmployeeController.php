@@ -336,12 +336,13 @@ class EmployeeController extends Controller
             ->accessibleEmployees($request->user())
             ->with(['unit', 'position'])
             ->when(! empty($filters['search']), function ($q) use ($filters) {
-                $search = $filters['search'];
-                $q->where(function ($inner) use ($search) {
-                    $inner->where('nama_lengkap', 'like', "%{$search}%")
-                        ->orWhere('niy', 'like', "%{$search}%")
-                        ->orWhere('nik', 'like', "%{$search}%")
-                        ->orWhere('email', 'like', "%{$search}%");
+                $likeOp = $q->getConnection()->getDriverName() === 'pgsql' ? 'ilike' : 'like';
+                $search = trim((string) $filters['search']);
+                $q->where(function ($inner) use ($search, $likeOp) {
+                    $inner->where('nama_lengkap', $likeOp, "%{$search}%")
+                        ->orWhere('niy', $likeOp, "%{$search}%")
+                        ->orWhere('nik', $likeOp, "%{$search}%")
+                        ->orWhere('email', $likeOp, "%{$search}%");
                 });
             })
             ->when(! empty($filters['unit_id']), fn ($q) => $q->where('unit_id', $filters['unit_id']))

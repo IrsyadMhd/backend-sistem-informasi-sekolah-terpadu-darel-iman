@@ -12,6 +12,20 @@ class Student extends Model
 {
     use HasFactory, HasPersonPhoto, HasUuidPrimaryKey, SoftDeletes;
 
+    protected static function booted(): void
+    {
+        static::created(function (Student $student): void {
+            if (! $student->is_active) {
+                return;
+            }
+            try {
+                app(\App\Services\StudentQrCredentialService::class)->issue($student);
+            } catch (\Throwable) {
+                // Jangan menggagalkan pembuatan siswa jika app.key atau tabel belum siap
+            }
+        });
+    }
+
     protected $appends = [
         'photo_url',
         'avatar_url',
