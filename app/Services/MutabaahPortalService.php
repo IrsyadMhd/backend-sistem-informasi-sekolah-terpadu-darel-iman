@@ -119,9 +119,9 @@ class MutabaahPortalService
 
     public function overview(Student $student, array $filters): array
     {
-        $date = Carbon::parse($filters['date'] ?? now())->toDateString();
+        $date = Carbon::parse($filters['date'] ?? now('Asia/Jakarta'))->toDateString();
         $header = $this->visibleHeaders($student->id)
-            ->where('h.activity_date', $date)
+            ->whereDate('h.activity_date', $date)
             ->orderByRaw("CASE WHEN h.status IN ('parent_signed', 'finalized', 'parent_reviewed', 'follow_up') THEN 0 ELSE 1 END ASC")
             ->orderByRaw('(COALESCE(h.good_count, 0) + COALESCE(h.less_count, 0) + COALESCE(h.not_done_count, 0)) DESC')
             ->orderByDesc('h.updated_at')
@@ -216,7 +216,7 @@ class MutabaahPortalService
                         'updated_at' => now(),
                     ]);
                     $header = $this->visibleHeaders($student->id)
-            ->where('h.activity_date', $date)
+            ->whereDate('h.activity_date', $date)
             ->orderByRaw("CASE WHEN h.status IN ('parent_signed', 'finalized', 'parent_reviewed', 'follow_up') THEN 0 ELSE 1 END ASC")
             ->orderByRaw('(COALESCE(h.good_count, 0) + COALESCE(h.less_count, 0) + COALESCE(h.not_done_count, 0)) DESC')
             ->orderByDesc('h.updated_at')
