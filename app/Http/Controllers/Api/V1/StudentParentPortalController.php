@@ -6418,7 +6418,8 @@ class StudentParentPortalController extends Controller
         $mutabaahHeader = MutabaahDailyHeader::query()
             ->where('student_id', $student->id)
             ->whereDate('activity_date', $today)
-            ->latest()
+            ->orderByRaw('(COALESCE(good_count, 0) + COALESCE(less_count, 0) + COALESCE(not_done_count, 0) + COALESCE(na_count, 0)) DESC')
+            ->latest('updated_at')
             ->first();
 
         $mutabaahInfo = [
@@ -6910,14 +6911,15 @@ class StudentParentPortalController extends Controller
                 || (int) $mutabaahHeader->not_done_count > 0
                 || (int) $mutabaahHeader->na_count > 0
                 || $mutabaahHeader->score !== null
+                || DB::table('mutabaah_daily_details')->where('daily_header_id', $mutabaahHeader->id)->exists()
             );
             if ($hasFilledMutabaah) {
                 $mutCarbon = $mutabaahHeader->updated_at 
                     ? Carbon::parse($mutabaahHeader->updated_at)->timezone('Asia/Jakarta') 
                     : ($mutabaahHeader->created_at ? Carbon::parse($mutabaahHeader->created_at)->timezone('Asia/Jakarta') : null);
 
-                // Jika jam di masa depan untuk hari ini, jangan tampilkan
-                if (! ($isViewingTodayDate && $mutCarbon && $mutCarbon->gt($nowWib))) {
+                // Jika jam di masa depan untuk hari ini (toleransi 5 menit clock skew), jangan tampilkan
+                if (! ($isViewingTodayDate && $mutCarbon && $mutCarbon->gt($nowWib->copy()->addMinutes(5)))) {
                     $recTime = $mutCarbon ? $mutCarbon->format('H:i') : null;
                     $rawTime = $recTime ? ($today . ' ' . $recTime . ':00') : ($today . ' 00:00:00');
 
