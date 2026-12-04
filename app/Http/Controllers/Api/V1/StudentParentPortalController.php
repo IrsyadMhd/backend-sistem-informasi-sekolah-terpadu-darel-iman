@@ -5256,6 +5256,68 @@ class StudentParentPortalController extends Controller
             }
         }
 
+        // 3b. Musyrif / Musyrifah Asrama (khusus santri Boarding / Pesantren)
+        if ($resolvedUnitId) {
+            $studentMeta = is_array($student->metadata) ? $student->metadata : [];
+            $unitNameLower = strtolower((string) $resolvedUnitName);
+            $progSetting = EducationProgramSetting::query()
+                ->where('education_unit_id', $resolvedUnitId)
+                ->where('is_active', true)
+                ->latest()
+                ->first();
+            $isBoardingStudent = ($progSetting?->program_type === 'boarding')
+                || ! empty($studentMeta['dormitory_id'])
+                || ! empty($studentMeta['dormitory'])
+                || str_contains($unitNameLower, 'boarding')
+                || str_contains($unitNameLower, 'pesantren')
+                || str_contains($unitNameLower, 'pondok')
+                || str_contains($unitNameLower, 'ponpes')
+                || str_contains($unitNameLower, 'mahad')
+                || str_contains($unitNameLower, 'kulliyatul');
+
+            if ($isBoardingStudent) {
+                $musyrifEmployees = Employee::query()
+                    ->with(['user.roles', 'position'])
+                    ->where('unit_id', $resolvedUnitId)
+                    ->get();
+
+                foreach ($musyrifEmployees as $emp) {
+                    $mUser = $emp->user;
+                    if (! $mUser && $emp->email) {
+                        $mUser = User::query()->with('roles')->where('email', $emp->email)->first();
+                    }
+                    if (! $mUser || isset($contactsMap[$mUser->id]) || ($excludeUserId && (string) $mUser->id === $excludeUserId)) {
+                        continue;
+                    }
+
+                    $roleNames = $mUser->roles->pluck('name')->map(fn ($r) => strtolower(trim((string) $r)))->all();
+                    $posName = strtolower(trim((string) ($emp->position?->name ?? '')));
+                    $isMusyrif = count(array_intersect($roleNames, ['musyrif', 'musyrifah', 'musyrif / musyrifah', 'pembimbing asrama'])) > 0
+                        || str_contains($posName, 'musyrif');
+
+                    if (! $isMusyrif) {
+                        continue;
+                    }
+
+                    $contactsMap[$mUser->id] = [
+                        'user_id' => $mUser->id,
+                        'name' => $emp->nama_lengkap ?? $mUser->name,
+                        'photo' => $mUser->avatar_url ?? null,
+                        'role' => 'Musyrif Asrama',
+                        'teacher_type' => 'musyrif',
+                        'subject' => 'Pembina Asrama (' . ($resolvedUnitName ?: 'Boarding') . ')',
+                        'class_name' => $resolvedClassName,
+                        'unit_name' => $resolvedUnitName,
+                        'student_id' => $student->id,
+                        'student_name' => $student->full_name,
+                        'last_message' => null,
+                        'last_message_at' => null,
+                        'unread_count' => 0,
+                    ];
+                }
+            }
+        }
+
         // 4. Fallback terakhir jika semua daftar masih kosong: guru aktif di unit pendidikan santri tersebut
         if (empty($contactsMap) && $resolvedUnitId) {
             $unitEmployees = Employee::query()
@@ -6822,18 +6884,26 @@ class StudentParentPortalController extends Controller
                     $q->whereDate('date', $today)->orWhereDate('created_at', $today);
                 })
                 ->latest()
-                ->take(2)
+                ->take(10)
                 ->get();
 
             foreach ($teacherNotesToday as $tNote) {
-                $noteTime = $tNote->created_at 
-                    ? Carbon::parse($tNote->created_at)->timezone('Asia/Jakarta')->format('H:i') 
-                    : ($tNote->date ? Carbon::parse($tNote->date)->timezone('Asia/Jakarta')->format('H:i') : null);
+                $noteCarbon = null;
+                if ($tNote->created_at) {
+                    $wibConverted = Carbon::parse($tNote->created_at)->timezone('Asia/Jakarta');
+                    $rawAsWib = Carbon::parse($tNote->created_at->format('Y-m-d H:i:s'), 'Asia/Jakarta');
+                    $noteCarbon = ($isViewingTodayDate && $wibConverted->gt($nowWib) && $rawAsWib->lte($nowWib))
+                        ? $rawAsWib
+                        : $wibConverted;
+                } elseif ($tNote->date) {
+                    $noteCarbon = Carbon::parse($tNote->date)->timezone('Asia/Jakarta');
+                }
+                $noteTime = $noteCarbon ? $noteCarbon->format('H:i') : null;
 
                 $rawTime = $noteTime ? ($today . ' ' . $noteTime . ':00') : ($today . ' 00:00:00');
-                $noteCarbon = Carbon::parse($rawTime, 'Asia/Jakarta');
+                $noteCheckCarbon = Carbon::parse($rawTime, 'Asia/Jakarta');
 
-                if ($isViewingTodayDate && $noteTime && $noteCarbon->gt($nowWib)) {
+                if ($isViewingTodayDate && $noteTime && $noteCheckCarbon->gt($nowWib)) {
                     continue;
                 }
 
