@@ -372,6 +372,32 @@ class VocabularyController extends Controller
             'notes' => $validated['notes'] ?? null,
         ]);
 
+        try {
+            $nowWib = \Carbon\Carbon::now('Asia/Jakarta');
+            if (\Carbon\Carbon::parse($validated['submission_date'])->toDateString() === $nowWib->toDateString()) {
+                $vocabTrans = $vocab->translation ? (' — ' . $vocab->translation) : '';
+                app(\App\Services\RealtimeBroadcastService::class)->broadcastStudentActivity((string) $validated['student_id'], [
+                    'id' => 'vocab-' . $submission->id,
+                    'student_id' => (string) $validated['student_id'],
+                    'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                    'type' => 'kosakata',
+                    'title' => 'Setoran Kosakata: ' . ($vocab->word ?? 'Kosakata'),
+                    'subtitle' => trim(($vocab->word ?? 'Kosakata') . $vocabTrans . ($submission->score !== null ? " • Nilai: {$submission->score}" : '')),
+                    'date_label' => 'Hari ini',
+                    'time_label' => $nowWib->format('H:i'),
+                    'is_past' => false,
+                    'badge_label' => ucfirst((string) $validated['fluency_rating']),
+                    'badge_type' => $validated['fluency_rating'] === 'mengulang' ? 'amber' : 'green',
+                    'icon' => 'translate',
+                    'icon_bg' => '#EEF2FF',
+                    'icon_color' => '#4F46E5',
+                    'screen' => 'Mutabaah',
+                    'verifier_role' => 'Guru / Musyrif Bahasa',
+                    'verifier_name' => $user->name,
+                ]);
+            }
+        } catch (\Throwable $e) {}
+
         return response()->json([
             'success' => true,
             'message' => 'Setoran hafalan kosakata santri berhasil dicatat.',

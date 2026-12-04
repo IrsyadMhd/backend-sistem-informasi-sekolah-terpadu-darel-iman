@@ -211,6 +211,32 @@ class MunaqasyahTahfizhController extends Controller
 
         $munaqasyah->load(['student', 'educationUnit', 'pengujiEmployee', 'kuratorUser']);
 
+        try {
+            $nowWib = \Carbon\Carbon::now('Asia/Jakarta');
+            if ($munaqasyah->student_id && \Carbon\Carbon::parse($munaqasyah->tanggal_ujian)->toDateString() === $nowWib->toDateString()) {
+                $predikat = $munaqasyah->predikat ? " • Predikat: {$munaqasyah->predikat}" : '';
+                app(\App\Services\RealtimeBroadcastService::class)->broadcastStudentActivity((string) $munaqasyah->student_id, [
+                    'id' => 'munaqasyah-' . $munaqasyah->id,
+                    'student_id' => (string) $munaqasyah->student_id,
+                    'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                    'type' => 'tahfizh',
+                    'title' => 'Munaqasyah Tahfizh Juz ' . ($munaqasyah->juz_diuji ?? '-'),
+                    'subtitle' => 'Nilai Akhir: ' . ($munaqasyah->nilai_akhir ?? '-') . $predikat,
+                    'date_label' => 'Hari ini',
+                    'time_label' => $nowWib->format('H:i'),
+                    'is_past' => false,
+                    'badge_label' => ucfirst((string) ($munaqasyah->status ?? 'Selesai')),
+                    'badge_type' => 'green',
+                    'icon' => 'book-open-page-variant',
+                    'icon_bg' => '#ECFDF5',
+                    'icon_color' => '#047857',
+                    'screen' => 'Tahfizh',
+                    'verifier_role' => 'Penguji Munaqasyah',
+                    'verifier_name' => $munaqasyah->nama_penguji,
+                ]);
+            }
+        } catch (\Throwable $e) {}
+
         return response()->json([
             'status' => 'success',
             'message' => 'Data munaqasyah akbar tahfizh berhasil disimpan ke database.',
@@ -295,6 +321,32 @@ class MunaqasyahTahfizhController extends Controller
         ]);
 
         $munaqasyah->load(['student', 'educationUnit', 'pengujiEmployee', 'kuratorUser']);
+
+        try {
+            $nowWib = \Carbon\Carbon::now('Asia/Jakarta');
+            if ($munaqasyah->student_id && \Carbon\Carbon::parse($munaqasyah->tanggal_ujian)->toDateString() === $nowWib->toDateString()) {
+                $predikat = $munaqasyah->predikat ? " • Predikat: {$munaqasyah->predikat}" : '';
+                app(\App\Services\RealtimeBroadcastService::class)->broadcastStudentActivity((string) $munaqasyah->student_id, [
+                    'id' => 'munaqasyah-' . $munaqasyah->id,
+                    'student_id' => (string) $munaqasyah->student_id,
+                    'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                    'type' => 'tahfizh',
+                    'title' => 'Munaqasyah Tahfizh Juz ' . ($munaqasyah->juz_diuji ?? '-'),
+                    'subtitle' => 'Nilai Akhir: ' . ($munaqasyah->nilai_akhir ?? '-') . $predikat,
+                    'date_label' => 'Hari ini',
+                    'time_label' => $nowWib->format('H:i'),
+                    'is_past' => false,
+                    'badge_label' => ucfirst((string) ($munaqasyah->status ?? 'Selesai')),
+                    'badge_type' => 'green',
+                    'icon' => 'book-open-page-variant',
+                    'icon_bg' => '#ECFDF5',
+                    'icon_color' => '#047857',
+                    'screen' => 'Tahfizh',
+                    'verifier_role' => 'Penguji Munaqasyah',
+                    'verifier_name' => $munaqasyah->nama_penguji,
+                ]);
+            }
+        } catch (\Throwable $e) {}
 
         return response()->json([
             'status' => 'success',
