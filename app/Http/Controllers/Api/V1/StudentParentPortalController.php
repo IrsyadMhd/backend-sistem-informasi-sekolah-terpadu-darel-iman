@@ -6822,18 +6822,26 @@ class StudentParentPortalController extends Controller
                     $q->whereDate('date', $today)->orWhereDate('created_at', $today);
                 })
                 ->latest()
-                ->take(2)
+                ->take(10)
                 ->get();
 
             foreach ($teacherNotesToday as $tNote) {
-                $noteTime = $tNote->created_at 
-                    ? Carbon::parse($tNote->created_at)->timezone('Asia/Jakarta')->format('H:i') 
-                    : ($tNote->date ? Carbon::parse($tNote->date)->timezone('Asia/Jakarta')->format('H:i') : null);
+                $noteCarbon = null;
+                if ($tNote->created_at) {
+                    $wibConverted = Carbon::parse($tNote->created_at)->timezone('Asia/Jakarta');
+                    $rawAsWib = Carbon::parse($tNote->created_at->format('Y-m-d H:i:s'), 'Asia/Jakarta');
+                    $noteCarbon = ($isViewingTodayDate && $wibConverted->gt($nowWib) && $rawAsWib->lte($nowWib))
+                        ? $rawAsWib
+                        : $wibConverted;
+                } elseif ($tNote->date) {
+                    $noteCarbon = Carbon::parse($tNote->date)->timezone('Asia/Jakarta');
+                }
+                $noteTime = $noteCarbon ? $noteCarbon->format('H:i') : null;
 
                 $rawTime = $noteTime ? ($today . ' ' . $noteTime . ':00') : ($today . ' 00:00:00');
-                $noteCarbon = Carbon::parse($rawTime, 'Asia/Jakarta');
+                $noteCheckCarbon = Carbon::parse($rawTime, 'Asia/Jakarta');
 
-                if ($isViewingTodayDate && $noteTime && $noteCarbon->gt($nowWib)) {
+                if ($isViewingTodayDate && $noteTime && $noteCheckCarbon->gt($nowWib)) {
                     continue;
                 }
 
