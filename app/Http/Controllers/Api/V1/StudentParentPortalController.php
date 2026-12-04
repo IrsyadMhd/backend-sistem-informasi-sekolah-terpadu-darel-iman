@@ -6188,7 +6188,7 @@ class StudentParentPortalController extends Controller
 
         // Gunakan parameter ?date=YYYY-MM-DD jika disediakan (untuk navigasi hari sebelumnya),
         // fallback ke hari ini di sistem sekolah jika tidak ada atau 'today'.
-        $serverDate = Carbon::now()->toDateString();
+        $serverDate = Carbon::now('Asia/Jakarta')->toDateString();
         $requestedDate = $request->input('date');
         if (empty($requestedDate) || $requestedDate === 'today') {
             $today = $serverDate;
@@ -6418,7 +6418,8 @@ class StudentParentPortalController extends Controller
         $mutabaahHeader = MutabaahDailyHeader::query()
             ->where('student_id', $student->id)
             ->whereDate('activity_date', $today)
-            ->latest()
+            ->orderByRaw('(COALESCE(good_count, 0) + COALESCE(less_count, 0) + COALESCE(not_done_count, 0) + COALESCE(na_count, 0)) DESC')
+            ->latest('updated_at')
             ->first();
 
         $mutabaahInfo = [
@@ -6575,7 +6576,7 @@ class StudentParentPortalController extends Controller
 
                 $timeRangeSubtitle = $endTimeStr ? ' (' . $startTimeStr . '–' . $endTimeStr . ')' : ' (Pukul ' . $startTimeStr . ')';
                 $rawTime = $today . ' ' . $startTimeStr . ':00';
-                $lessonCarbon = Carbon::parse($rawTime);
+                $lessonCarbon = Carbon::parse($rawTime, 'Asia/Jakarta');
 
                 // Anti-future filter untuk hari ini
                 if ($isViewingTodayDate && $lessonCarbon->gt($nowWib)) {
@@ -6657,7 +6658,7 @@ class StudentParentPortalController extends Controller
                 }
 
                 $rawTime = $recTime ? ($today . ' ' . $recTime . ':00') : ($today . ' 00:00:00');
-                $worshipCarbon = Carbon::parse($rawTime);
+                $worshipCarbon = Carbon::parse($rawTime, 'Asia/Jakarta');
 
                 // Anti-future filter untuk hari ini
                 if ($isViewingTodayDate && $recTime && $worshipCarbon->gt($nowWib)) {
@@ -6713,7 +6714,7 @@ class StudentParentPortalController extends Controller
                     : ($tLog->record_date ? Carbon::parse($tLog->record_date)->format('H:i') : null);
 
                 $rawTime = $today . ' ' . ($recTime ?: '00:00') . ':00';
-                $tahfizhCarbon = Carbon::parse($rawTime);
+                $tahfizhCarbon = Carbon::parse($rawTime, 'Asia/Jakarta');
 
                 // Anti-future filter untuk hari ini
                 if ($isViewingTodayDate && $tahfizhCarbon->gt($nowWib)) {
@@ -6830,7 +6831,7 @@ class StudentParentPortalController extends Controller
                     : ($tNote->date ? Carbon::parse($tNote->date)->timezone('Asia/Jakarta')->format('H:i') : null);
 
                 $rawTime = $noteTime ? ($today . ' ' . $noteTime . ':00') : ($today . ' 00:00:00');
-                $noteCarbon = Carbon::parse($rawTime);
+                $noteCarbon = Carbon::parse($rawTime, 'Asia/Jakarta');
 
                 if ($isViewingTodayDate && $noteTime && $noteCarbon->gt($nowWib)) {
                     continue;
@@ -6910,14 +6911,15 @@ class StudentParentPortalController extends Controller
                 || (int) $mutabaahHeader->not_done_count > 0
                 || (int) $mutabaahHeader->na_count > 0
                 || $mutabaahHeader->score !== null
+                || DB::table('mutabaah_daily_details')->where('daily_header_id', $mutabaahHeader->id)->exists()
             );
             if ($hasFilledMutabaah) {
                 $mutCarbon = $mutabaahHeader->updated_at 
                     ? Carbon::parse($mutabaahHeader->updated_at)->timezone('Asia/Jakarta') 
                     : ($mutabaahHeader->created_at ? Carbon::parse($mutabaahHeader->created_at)->timezone('Asia/Jakarta') : null);
 
-                // Jika jam di masa depan untuk hari ini, jangan tampilkan
-                if (! ($isViewingTodayDate && $mutCarbon && $mutCarbon->gt($nowWib))) {
+                // Jika jam di masa depan untuk hari ini (toleransi 5 menit clock skew), jangan tampilkan
+                if (! ($isViewingTodayDate && $mutCarbon && $mutCarbon->gt($nowWib->copy()->addMinutes(5)))) {
                     $recTime = $mutCarbon ? $mutCarbon->format('H:i') : null;
                     $rawTime = $recTime ? ($today . ' ' . $recTime . ':00') : ($today . ' 00:00:00');
 
