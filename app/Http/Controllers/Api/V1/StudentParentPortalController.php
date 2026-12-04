@@ -7383,6 +7383,198 @@ class StudentParentPortalController extends Controller
             }
         } catch (\Throwable $e) {}
 
+        // 14. Setoran Kosakata / Mufrodat Hari Ini (StudentVocabularySubmission)
+        try {
+            if (Schema::hasTable('student_vocabulary_submissions')) {
+                $vocabSubsToday = \App\Models\StudentVocabularySubmission::query()
+                    ->with(['vocabulary:id,word,translation,language', 'teacher:id,name'])
+                    ->where('student_id', $student->id)
+                    ->whereDate('submission_date', $today)
+                    ->latest('created_at')
+                    ->take(5)
+                    ->get();
+
+                foreach ($vocabSubsToday as $sub) {
+                    $subCarbon = $sub->created_at
+                        ? Carbon::parse($sub->created_at)->timezone('Asia/Jakarta')
+                        : Carbon::parse($today . ' 08:00:00', 'Asia/Jakarta');
+                    if ($isViewingTodayDate && $subCarbon->gt($nowWib)) {
+                        continue;
+                    }
+                    $vocabWord = $sub->vocabulary?->word ?? 'Kosakata';
+                    $vocabTrans = $sub->vocabulary?->translation ? (' — ' . $sub->vocabulary->translation) : '';
+                    $fluencyLabel = ucfirst((string) ($sub->fluency_rating ?? 'Lancar'));
+
+                    $activities[] = [
+                        'id' => 'vocab-' . $sub->id,
+                        'raw_time' => $subCarbon->format('Y-m-d H:i:s'),
+                        'type' => 'kosakata',
+                        'title' => 'Setoran Kosakata: ' . $vocabWord,
+                        'subtitle' => trim($vocabWord . $vocabTrans . ($sub->score !== null ? " • Nilai: {$sub->score}" : '')),
+                        'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                        'time_label' => $subCarbon->format('H:i'),
+                        'is_past' => ! $isViewingTodayDate,
+                        'badge_label' => $fluencyLabel,
+                        'badge_type' => $sub->fluency_rating === 'mengulang' ? 'amber' : 'green',
+                        'icon' => 'translate',
+                        'icon_bg' => '#EEF2FF',
+                        'icon_color' => '#4F46E5',
+                        'screen' => 'Mutabaah',
+                        'verifier_role' => 'Guru / Musyrif Bahasa',
+                        'verifier_name' => $sub->teacher?->name,
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {}
+
+        // 15. Penilaian Praktek Ibadah / Sholat Hari Ini (StudentPrayerAssessment)
+        try {
+            if (Schema::hasTable('student_prayer_assessments')) {
+                $prayerAssessToday = \App\Models\StudentPrayerAssessment::query()
+                    ->with(['prayerItem:id,title,name,category'])
+                    ->where('student_id', $student->id)
+                    ->where(function ($q) use ($today) {
+                        $q->whereDate('paraf_at', $today)
+                          ->orWhereDate('updated_at', $today);
+                    })
+                    ->latest('updated_at')
+                    ->take(5)
+                    ->get();
+
+                foreach ($prayerAssessToday as $pa) {
+                    $paTime = $pa->paraf_at ?: $pa->updated_at;
+                    $paCarbon = $paTime
+                        ? Carbon::parse($paTime)->timezone('Asia/Jakarta')
+                        : Carbon::parse($today . ' 08:00:00', 'Asia/Jakarta');
+                    if ($isViewingTodayDate && $paCarbon->gt($nowWib)) {
+                        continue;
+                    }
+                    $itemName = $pa->prayerItem?->title ?? $pa->prayerItem?->name ?? 'Praktek Ibadah';
+                    $scoreText = $pa->score !== null ? ('Nilai: ' . $pa->score . ($pa->grade ? " ({$pa->grade})" : '')) : 'Sudah diparaf guru/musyrif';
+
+                    $activities[] = [
+                        'id' => 'prayer-assess-' . $pa->id,
+                        'raw_time' => $paCarbon->format('Y-m-d H:i:s'),
+                        'type' => 'ibadah',
+                        'title' => 'Penilaian Ibadah: ' . $itemName,
+                        'subtitle' => $scoreText . ($pa->notes ? (' • ' . $pa->notes) : ''),
+                        'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                        'time_label' => $paCarbon->format('H:i'),
+                        'is_past' => ! $isViewingTodayDate,
+                        'badge_label' => $pa->is_passed ? 'Lulus' : ($pa->grade ?: 'Dinilai'),
+                        'badge_type' => $pa->is_passed ? 'green' : 'blue',
+                        'icon' => 'mosque',
+                        'icon_bg' => '#ECFDF5',
+                        'icon_color' => '#059669',
+                        'screen' => 'Mutabaah',
+                        'verifier_role' => 'Guru / Musyrif Ibadah',
+                        'verifier_name' => $pa->paraf_name,
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {}
+
+        // 16. Ujian Munaqasyah Tahfizh Hari Ini (MunaqasyahTahfizh)
+        try {
+            if (Schema::hasTable('munaqasyah_tahfizhs')) {
+                $munaqasyahToday = \App\Models\MunaqasyahTahfizh::query()
+                    ->where('student_id', $student->id)
+                    ->whereDate('tanggal_ujian', $today)
+                    ->latest('created_at')
+                    ->take(3)
+                    ->get();
+
+                foreach ($munaqasyahToday as $mq) {
+                    $mqCarbon = $mq->created_at
+                        ? Carbon::parse($mq->created_at)->timezone('Asia/Jakarta')
+                        : Carbon::parse($today . ' 09:00:00', 'Asia/Jakarta');
+                    if ($isViewingTodayDate && $mqCarbon->gt($nowWib)) {
+                        continue;
+                    }
+                    $predikat = $mq->predikat ? " • Predikat: {$mq->predikat}" : '';
+
+                    $activities[] = [
+                        'id' => 'munaqasyah-' . $mq->id,
+                        'raw_time' => $mqCarbon->format('Y-m-d H:i:s'),
+                        'type' => 'tahfizh',
+                        'title' => 'Munaqasyah Tahfizh Juz ' . ($mq->juz_diuji ?? '-'),
+                        'subtitle' => 'Nilai Akhir: ' . ($mq->nilai_akhir ?? '-') . $predikat,
+                        'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                        'time_label' => $mqCarbon->format('H:i'),
+                        'is_past' => ! $isViewingTodayDate,
+                        'badge_label' => ucfirst((string) ($mq->status ?? 'Selesai')),
+                        'badge_type' => 'green',
+                        'icon' => 'book-open-page-variant',
+                        'icon_bg' => '#ECFDF5',
+                        'icon_color' => '#047857',
+                        'screen' => 'Tahfizh',
+                        'verifier_role' => 'Penguji Munaqasyah',
+                        'verifier_name' => $mq->nama_penguji,
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {}
+
+        // 17. Transaksi Koperasi / Kantin & Top-Up Dompet Santri Hari Ini (WalletTransaction)
+        try {
+            if (Schema::hasTable('wallet_transactions')) {
+                $walletTxToday = \App\Models\WalletTransaction::query()
+                    ->where('student_id', $student->id)
+                    ->where('status', 'SUCCESS')
+                    ->where(function ($q) use ($today) {
+                        $q->whereDate('transacted_at', $today)
+                          ->orWhere(function ($sq) use ($today) {
+                              $sq->whereNull('transacted_at')->whereDate('created_at', $today);
+                          });
+                    })
+                    ->latest('transacted_at')
+                    ->take(5)
+                    ->get();
+
+                foreach ($walletTxToday as $wtx) {
+                    $wTime = $wtx->transacted_at ?: $wtx->created_at;
+                    $wCarbon = $wTime
+                        ? Carbon::parse($wTime)->timezone('Asia/Jakarta')
+                        : Carbon::parse($today . ' 08:00:00', 'Asia/Jakarta');
+                    if ($isViewingTodayDate && $wCarbon->gt($nowWib)) {
+                        continue;
+                    }
+                    $isTopup = strtoupper((string) $wtx->direction) === 'CREDIT';
+                    $nominalStr = 'Rp ' . number_format((int) $wtx->amount, 0, ',', '.');
+                    $itemsSummary = '';
+                    if (is_array($wtx->items) && count($wtx->items) > 0) {
+                        $names = collect($wtx->items)
+                            ->map(fn ($it) => ($it['name'] ?? $it['product_name'] ?? 'Item') . (isset($it['qty']) ? " x{$it['qty']}" : ''))
+                            ->take(2)
+                            ->implode(', ');
+                        $extra = count($wtx->items) - 2;
+                        $itemsSummary = ' (' . $names . ($extra > 0 ? " +{$extra}" : '') . ')';
+                    }
+
+                    $activities[] = [
+                        'id' => 'wallet-' . $wtx->id,
+                        'raw_time' => $wCarbon->format('Y-m-d H:i:s'),
+                        'type' => 'wallet',
+                        'title' => $isTopup
+                            ? 'Top-Up Saldo Dompet Santri'
+                            : ('Belanja di ' . ($wtx->merchant_name ?: 'Koperasi / Kantin')),
+                        'subtitle' => ($isTopup ? '+' : '-') . $nominalStr . $itemsSummary,
+                        'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                        'time_label' => $wCarbon->format('H:i'),
+                        'is_past' => ! $isViewingTodayDate,
+                        'badge_label' => $isTopup ? 'Top-Up' : 'Belanja',
+                        'badge_type' => $isTopup ? 'green' : 'amber',
+                        'icon' => $isTopup ? 'wallet-plus-outline' : 'cart-outline',
+                        'icon_bg' => $isTopup ? '#ECFDF5' : '#FFFBEB',
+                        'icon_color' => $isTopup ? '#059669' : '#D97706',
+                        'screen' => 'Wallet',
+                        'verifier_role' => $isTopup ? 'Sistem Pembayaran' : 'Kasir Koperasi / Kantin',
+                        'verifier_name' => $wtx->cashier_name,
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {}
+
         // Hapus duplikat berdasarkan ID lalu urutkan descending (kegiatan paling baru di atas)
         $activities = collect($activities)
             ->unique('id')

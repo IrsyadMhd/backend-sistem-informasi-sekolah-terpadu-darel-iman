@@ -262,7 +262,7 @@ class PrayerAssessmentController extends Controller
                     $parafBy = $user->id;
                 }
 
-                StudentPrayerAssessment::updateOrCreate(
+                $assessmentRecord = StudentPrayerAssessment::updateOrCreate(
                     [
                         'student_id' => $studentId,
                         'prayer_item_id' => $item->id,
@@ -281,6 +281,33 @@ class PrayerAssessmentController extends Controller
                         'updated_by' => $user->id,
                     ]
                 );
+
+                \Illuminate\Support\Facades\DB::afterCommit(function () use ($assessmentRecord, $studentId, $item, $score, $gradeInfo, $isPassed, $parafName, $entry) {
+                    try {
+                        $nowWib = \Carbon\Carbon::now('Asia/Jakarta');
+                        $itemName = $item->title ?? $item->name ?? 'Praktek Ibadah';
+                        $scoreText = $score !== null ? ('Nilai: ' . $score . ($gradeInfo ? " ({$gradeInfo['grade']})" : '')) : 'Sudah diparaf guru/musyrif';
+                        app(\App\Services\RealtimeBroadcastService::class)->broadcastStudentActivity((string) $studentId, [
+                            'id' => 'prayer-assess-' . $assessmentRecord->id,
+                            'student_id' => (string) $studentId,
+                            'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                            'type' => 'ibadah',
+                            'title' => 'Penilaian Ibadah: ' . $itemName,
+                            'subtitle' => $scoreText . (! empty($entry['notes']) ? (' • ' . $entry['notes']) : ''),
+                            'date_label' => 'Hari ini',
+                            'time_label' => $nowWib->format('H:i'),
+                            'is_past' => false,
+                            'badge_label' => $isPassed ? 'Lulus' : ($gradeInfo['grade'] ?? 'Dinilai'),
+                            'badge_type' => $isPassed ? 'green' : 'blue',
+                            'icon' => 'mosque',
+                            'icon_bg' => '#ECFDF5',
+                            'icon_color' => '#059669',
+                            'screen' => 'Mutabaah',
+                            'verifier_role' => 'Guru / Musyrif Ibadah',
+                            'verifier_name' => $parafName,
+                        ]);
+                    } catch (\Throwable $e) {}
+                });
             }
         });
 

@@ -254,6 +254,9 @@ class MutabaahDailyService
                     'input_source' => 'teacher', 'verification_status' => 'verified', 'verified_by' => $user->id, 'verified_at' => now()]
             );
             $this->assessment->recalculate($header);
+            $header->touch();
+            $freshHeader = $header->fresh();
+            DB::afterCommit(fn () => $this->broadcastMutabaahActivity($freshHeader, $user));
 
             return $header->fresh('details');
         });
@@ -614,6 +617,9 @@ class MutabaahDailyService
                 }
 
                 $this->assessment->recalculate($header);
+                $header->touch();
+                $freshHeader = $header->fresh();
+                DB::afterCommit(fn () => $this->broadcastMutabaahActivity($freshHeader, $user));
                 $updatedHeaders++;
             }
 
@@ -794,6 +800,9 @@ class MutabaahDailyService
                 }
 
                 $this->assessment->recalculate($header);
+                $header->touch();
+                $freshHeader = $header->fresh();
+                DB::afterCommit(fn () => $this->broadcastMutabaahActivity($freshHeader, $user));
                 $updatedHeaders++;
             }
 
@@ -979,5 +988,102 @@ class MutabaahDailyService
                 ];
             }),
         ];
+    }
+
+    /**
+     * Broadcast realtime Mutabaah Harian activity to the parent portal timeline.
+     */
+    private function broadcastMutabaahActivity(?MutabaahDailyHeader $header, ?User $actor = null): void
+    {
+        if (! $header || ! $header->student_id) {
+            return;
+        }
+
+        try {
+            $nowWib = Carbon::now('Asia/Jakarta');
+            $activityDate = $header->activity_date
+                ? Carbon::parse($header->activity_date)->toDateString()
+                : null;
+            if ($activityDate !== $nowWib->toDateString()) {
+                return;
+            }
+
+            $hasFilled = (int) $header->good_count > 0
+                || (int) $header->less_count > 0
+                || (int) $header->not_done_count > 0
+                || (int) $header->na_count > 0
+                || $header->score !== null;
+
+            if (! $hasFilled) {
+                return;
+            }
+
+            $mutabaahItems = DB::table('mutabaah_daily_details as d')
+                ->join('mutabaah_agenda_items as a', 'a.id', '=', 'd.agenda_item_id')
+                ->leftJoin('mutabaah_categories as c', 'c.id', '=', 'a.category_id')
+                ->where('d.daily_header_id', $header->id)
+                ->select(
+                    'a.name',
+                    'a.code',
+                    'c.name as category_name',
+                    'd.status_value',
+                    'd.numeric_value',
+                    'd.text_value',
+                    'd.notes'
+                )
+                ->orderBy('c.id')
+                ->orderBy('a.id')
+                ->get()
+                ->map(fn ($it) => [
+                    'name' => $it->name,
+                    'code' => $it->code,
+                    'category_name' => $it->category_name,
+                    'status_value' => $it->status_value,
+                    'numeric_value' => $it->numeric_value,
+                    'text_value' => $it->text_value,
+                    'notes' => $it->notes,
+                ])
+                ->values()
+                ->all();
+
+            $doneNames = collect($mutabaahItems)
+                ->filter(fn ($it) => strtolower((string) ($it['status_value'] ?? '')) === 'good')
+                ->pluck('name')
+                ->filter()
+                ->values();
+
+            if ($doneNames->isNotEmpty()) {
+                $previewNames = $doneNames->take(3)->implode(', ');
+                $extraCount = $doneNames->count() - 3;
+                $subtitle = $extraCount > 0
+                    ? "{$previewNames} (+{$extraCount} agenda lainnya)"
+                    : $previewNames;
+            } else {
+                $subtitle = (int) $header->good_count . ' kegiatan terlaksana';
+            }
+
+            app(RealtimeBroadcastService::class)->broadcastStudentActivity((string) $header->student_id, [
+                'id' => 'mutabaah-' . $header->id,
+                'student_id' => (string) $header->student_id,
+                'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                'type' => 'mutabaah',
+                'title' => 'Mengisi mutabaah harian',
+                'subtitle' => $subtitle,
+                'items' => $mutabaahItems,
+                'date_label' => 'Hari ini',
+                'time_label' => $nowWib->format('H:i'),
+                'is_past' => false,
+                'badge_label' => 'Selesai',
+                'badge_type' => 'green',
+                'icon' => 'calendar-check',
+                'icon_bg' => '#EFF6FF',
+                'icon_color' => '#3B82F6',
+                'screen' => 'Mutabaah',
+                'verifier_role' => 'Guru / Musyrif',
+                'verifier_name' => $actor?->name,
+            ]);
+        } catch (\Throwable $e) {
+            // Never fail Mutabaah persistence when realtime broadcast is unavailable
+        }
     }
 }

@@ -821,6 +821,41 @@ class StudentWalletService
                 'transacted_at' => now(),
             ]);
 
+            DB::afterCommit(function () use ($tx, $student) {
+                try {
+                    $nowWib = Carbon::now('Asia/Jakarta');
+                    $nominalStr = 'Rp ' . number_format((int) $tx->amount, 0, ',', '.');
+                    $itemsSummary = '';
+                    if (is_array($tx->items) && count($tx->items) > 0) {
+                        $names = collect($tx->items)
+                            ->map(fn ($it) => ($it['name'] ?? $it['product_name'] ?? 'Item') . (isset($it['qty']) ? " x{$it['qty']}" : ''))
+                            ->take(2)
+                            ->implode(', ');
+                        $extra = count($tx->items) - 2;
+                        $itemsSummary = ' (' . $names . ($extra > 0 ? " +{$extra}" : '') . ')';
+                    }
+                    app(RealtimeBroadcastService::class)->broadcastStudentActivity((string) $student->id, [
+                        'id' => 'wallet-' . $tx->id,
+                        'student_id' => (string) $student->id,
+                        'raw_time' => $nowWib->format('Y-m-d H:i:s'),
+                        'type' => 'wallet',
+                        'title' => 'Belanja di ' . ($tx->merchant_name ?: 'Koperasi / Kantin'),
+                        'subtitle' => '-' . $nominalStr . $itemsSummary,
+                        'date_label' => 'Hari ini',
+                        'time_label' => $nowWib->format('H:i'),
+                        'is_past' => false,
+                        'badge_label' => 'Belanja',
+                        'badge_type' => 'amber',
+                        'icon' => 'cart-outline',
+                        'icon_bg' => '#FFFBEB',
+                        'icon_color' => '#D97706',
+                        'screen' => 'Wallet',
+                        'verifier_role' => 'Kasir Koperasi / Kantin',
+                        'verifier_name' => $tx->cashier_name,
+                    ]);
+                } catch (\Throwable $e) {}
+            });
+
             return [
                 'success' => true,
                 'http_status' => 201,
