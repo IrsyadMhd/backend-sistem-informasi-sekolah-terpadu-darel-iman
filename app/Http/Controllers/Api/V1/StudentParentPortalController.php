@@ -6188,7 +6188,7 @@ class StudentParentPortalController extends Controller
 
         // Gunakan parameter ?date=YYYY-MM-DD jika disediakan (untuk navigasi hari sebelumnya),
         // fallback ke hari ini di sistem sekolah jika tidak ada atau 'today'.
-        $serverDate = Carbon::now()->toDateString();
+        $serverDate = Carbon::now('Asia/Jakarta')->toDateString();
         $requestedDate = $request->input('date');
         if (empty($requestedDate) || $requestedDate === 'today') {
             $today = $serverDate;
@@ -6576,7 +6576,7 @@ class StudentParentPortalController extends Controller
 
                 $timeRangeSubtitle = $endTimeStr ? ' (' . $startTimeStr . '–' . $endTimeStr . ')' : ' (Pukul ' . $startTimeStr . ')';
                 $rawTime = $today . ' ' . $startTimeStr . ':00';
-                $lessonCarbon = Carbon::parse($rawTime);
+                $lessonCarbon = Carbon::parse($rawTime, 'Asia/Jakarta');
 
                 // Anti-future filter untuk hari ini
                 if ($isViewingTodayDate && $lessonCarbon->gt($nowWib)) {
@@ -6658,7 +6658,7 @@ class StudentParentPortalController extends Controller
                 }
 
                 $rawTime = $recTime ? ($today . ' ' . $recTime . ':00') : ($today . ' 00:00:00');
-                $worshipCarbon = Carbon::parse($rawTime);
+                $worshipCarbon = Carbon::parse($rawTime, 'Asia/Jakarta');
 
                 // Anti-future filter untuk hari ini
                 if ($isViewingTodayDate && $recTime && $worshipCarbon->gt($nowWib)) {
@@ -6714,7 +6714,7 @@ class StudentParentPortalController extends Controller
                     : ($tLog->record_date ? Carbon::parse($tLog->record_date)->format('H:i') : null);
 
                 $rawTime = $today . ' ' . ($recTime ?: '00:00') . ':00';
-                $tahfizhCarbon = Carbon::parse($rawTime);
+                $tahfizhCarbon = Carbon::parse($rawTime, 'Asia/Jakarta');
 
                 // Anti-future filter untuk hari ini
                 if ($isViewingTodayDate && $tahfizhCarbon->gt($nowWib)) {
@@ -6831,7 +6831,7 @@ class StudentParentPortalController extends Controller
                     : ($tNote->date ? Carbon::parse($tNote->date)->timezone('Asia/Jakarta')->format('H:i') : null);
 
                 $rawTime = $noteTime ? ($today . ' ' . $noteTime . ':00') : ($today . ' 00:00:00');
-                $noteCarbon = Carbon::parse($rawTime);
+                $noteCarbon = Carbon::parse($rawTime, 'Asia/Jakarta');
 
                 if ($isViewingTodayDate && $noteTime && $noteCarbon->gt($nowWib)) {
                     continue;
