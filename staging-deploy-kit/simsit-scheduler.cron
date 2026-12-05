@@ -1,0 +1,7 @@
+# =============================================================================
+# Cronjob OS — Laravel Scheduler (Staging & Production)
+# Salin ke /etc/cron.d/simsit-scheduler (atau tambahkan ke crontab -e)
+# Menjalankan otomatis: cbt:auto-timeout, kbm:auto-close-sessions,
+# wallet:sync-pending-topups, dan sipdei:sync-portal-gates.
+# =============================================================================
+* * * * * www-data cd /var/www/simsit/backend && php artisan schedule:run >> /dev/null 2>&1
