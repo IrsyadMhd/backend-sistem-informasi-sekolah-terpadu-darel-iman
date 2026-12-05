@@ -124,6 +124,10 @@ class Notification extends Model
                     \Illuminate\Support\Facades\Cache::forget("notif_unread:{$userId}");
                     \Illuminate\Support\Facades\Cache::forget("notif_unread_v2:{$userId}");
                     static::dispatchRemotePush($userId, $title, $body, $channel, $metadata);
+                    \App\Support\RealtimeBroadcaster::dispatch(["user.{$userId}"], 'notification', [
+                        'channel' => $channel,
+                        'title' => $title,
+                    ]);
                     return $notif;
                 } catch (\Throwable $e) {
                     \Illuminate\Support\Facades\Log::warning("Canonical notification deliver failed: " . $e->getMessage());
@@ -146,6 +150,10 @@ class Notification extends Model
 
             \Illuminate\Support\Facades\Cache::forget("notif_unread:{$userId}");
             static::dispatchRemotePush($userId, $title, $body, $channel, $metadata);
+            \App\Support\RealtimeBroadcaster::dispatch(["user.{$userId}"], 'notification', [
+                'channel' => $channel,
+                'title' => $title,
+            ]);
             return $notif;
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::warning("Legacy notification deliver failed: " . $e->getMessage());

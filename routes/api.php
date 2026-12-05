@@ -172,6 +172,20 @@ Route::middleware(['auth:sanctum', 'can:sistem.master_data'])->group(function ()
     Route::delete('/shalat/master-list/{id}', [EQuranController::class, 'deleteMaster']);
 });
 
+Route::get('/realtime/config', function () {
+    $enabled = config('broadcasting.default') === 'reverb' && ! empty(config('broadcasting.connections.reverb.key'));
+    $options = config('broadcasting.connections.reverb.options', []);
+    return response()->json([
+        'enabled' => $enabled,
+        'driver' => config('broadcasting.default'),
+        'key' => $enabled ? config('broadcasting.connections.reverb.key') : null,
+        'ws_host' => $enabled ? ($options['host'] ?? request()->getHost()) : null,
+        'ws_port' => $enabled ? (int) ($options['port'] ?? 8080) : null,
+        'scheme' => $enabled ? ($options['scheme'] ?? 'http') : 'http',
+        'auth_endpoint' => '/api/broadcasting/auth',
+    ]);
+});
+
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
 
 Route::prefix('auth')->group(function () {
