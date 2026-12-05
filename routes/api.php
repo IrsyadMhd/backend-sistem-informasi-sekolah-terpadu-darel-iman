@@ -107,6 +107,7 @@ use Illuminate\Support\Facades\Route;
 
 Route::get('/site-settings', [SiteSettingController::class, 'show']);
 Route::get('/mobile/config', [MobileAppConfigController::class, 'show']);
+Route::get('/public/branding-media/{path}', [MobileAppConfigController::class, 'serveBrandingMedia'])->where('path', '.*');
 Route::get('/equran/surah', [EQuranController::class, 'surahs']);
 Route::get('/equran/surah/{id}', [EQuranController::class, 'show']);
 Route::get('/equran/juz', [EQuranController::class, 'juzCatalog']);

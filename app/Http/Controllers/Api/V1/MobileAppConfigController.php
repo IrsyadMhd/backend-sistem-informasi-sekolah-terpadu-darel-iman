@@ -18,7 +18,7 @@ class MobileAppConfigController extends Controller
 
         abort_unless($setting->is_published, 404);
 
-        $etag = '"android-config-'.$setting->version.'"';
+        $etag = '"android-config-'.$setting->version.'-'.substr(md5($request->getSchemeAndHttpHost()), 0, 6).'"';
         if ($request->header('If-None-Match') === $etag) {
             return response()->json(null, 304)->header('ETag', $etag);
         }
@@ -26,6 +26,33 @@ class MobileAppConfigController extends Controller
         return response()->json(['data' => $this->payload($setting, $request)])
             ->header('Cache-Control', 'no-cache, must-revalidate')
             ->header('ETag', $etag);
+    }
+
+    /**
+     * Serve public branding/logo media via Laravel API so images work reliably
+     * on local and staging/production regardless of web-server /storage symlink rules.
+     */
+    public function serveBrandingMedia(string $path)
+    {
+        $cleanPath = ltrim(str_replace('\\', '/', $path), '/');
+        if ($cleanPath === '' || str_contains($cleanPath, '..')) {
+            abort(404);
+        }
+
+        $allowedPrefixes = ['site/', 'mobile-config/', 'branding/'];
+        $isAllowed = false;
+        foreach ($allowedPrefixes as $prefix) {
+            if (str_starts_with($cleanPath, $prefix)) {
+                $isAllowed = true;
+                break;
+            }
+        }
+        abort_unless($isAllowed, 404);
+        abort_unless(Storage::disk('public')->exists($cleanPath), 404);
+
+        return Storage::disk('public')->response($cleanPath, null, [
+            'Cache-Control' => 'public, max-age=86400',
+        ]);
     }
 
     public function adminShow(Request $request): JsonResponse
@@ -226,7 +253,7 @@ class MobileAppConfigController extends Controller
         $siteSetting = SiteSetting::current();
         $system['mapbox_token'] = $siteSetting->mapbox_token;
         $fallbackLogoUrl = $siteSetting->logo_url
-            ? $request->getSchemeAndHttpHost().$siteSetting->logo_url
+            ? $this->resolveStoredMediaUrl(null, $siteSetting->logo_url, $request)
             : null;
 
         $branding['has_dedicated_logo_header'] = !empty($config['branding']['logo_header_url']) || !empty($mediaPaths['logo_header']);
@@ -241,7 +268,8 @@ class MobileAppConfigController extends Controller
         );
         $theme['has_dedicated_login_banner'] = !empty($theme['login_banner_url']);
 
-        $branding['logo_url'] = !empty($branding['logo_url']) ? $branding['logo_url'] : $fallbackLogoUrl;
+        $resolvedLogoUrl = $this->resolveStoredMediaUrl(null, $branding['logo_url'] ?? null, $request);
+        $branding['logo_url'] = $resolvedLogoUrl ?: $fallbackLogoUrl;
         $branding['logo_header_url'] = $this->resolveStoredMediaUrl($mediaPaths['logo_header'] ?? null, $branding['logo_header_url'] ?? null, $request) ?: $branding['logo_url'];
         $branding['logo_login_url'] = $this->resolveStoredMediaUrl($mediaPaths['logo_login'] ?? null, $branding['logo_login_url'] ?? null, $request) ?: $branding['logo_url'];
         $branding['logo_footer_url'] = $this->resolveStoredMediaUrl($mediaPaths['logo_footer'] ?? null, $branding['logo_footer_url'] ?? null, $request) ?: $branding['logo_url'];
@@ -428,23 +456,53 @@ class MobileAppConfigController extends Controller
 
     /**
      * Resolve uploaded storage asset URLs dynamically against the current request scheme/host.
+     * Rewrites any /storage/... URL (including stale localhost URLs from DB dumps) to the public
+     * Laravel branding-media endpoint when the file exists on disk, or returns null so clients
+     * cleanly fall back to their bundled default logo instead of broken 403/localhost images.
      */
     private function resolveStoredMediaUrl(?string $mediaPath, ?string $storedUrl, Request $request): ?string
     {
         $hostBase = rtrim($request->getSchemeAndHttpHost(), '/');
+        $allowedPrefixes = ['site/', 'mobile-config/', 'branding/'];
+
+        $toPublicUrl = function (string $relative) use ($hostBase, $allowedPrefixes): ?string {
+            $clean = ltrim(str_replace('\\', '/', $relative), '/');
+            if ($clean === '' || str_contains($clean, '..')) {
+                return null;
+            }
+            if (!Storage::disk('public')->exists($clean)) {
+                return null;
+            }
+            foreach ($allowedPrefixes as $prefix) {
+                if (str_starts_with($clean, $prefix)) {
+                    return $hostBase.'/api/public/branding-media/'.$clean;
+                }
+            }
+            return $hostBase.'/storage/'.$clean;
+        };
+
         if (!empty($mediaPath)) {
-            return $hostBase.'/storage/'.ltrim($mediaPath, '/');
+            return $toPublicUrl($mediaPath);
         }
 
         if (empty($storedUrl) || !is_string($storedUrl)) {
             return null;
         }
 
-        $parsedPath = parse_url(trim($storedUrl), PHP_URL_PATH);
-        if (is_string($parsedPath) && str_starts_with($parsedPath, '/storage/mobile-config/')) {
-            return $hostBase.$parsedPath;
+        $trimmed = trim($storedUrl);
+        $parsedPath = parse_url($trimmed, PHP_URL_PATH);
+        if (is_string($parsedPath) && str_starts_with($parsedPath, '/storage/')) {
+            $relative = ltrim(substr($parsedPath, strlen('/storage/')), '/');
+            return $toPublicUrl($relative);
         }
 
-        return trim($storedUrl);
+        // Ignore stale localhost/loopback URLs when served from a non-local host
+        $parsedHost = strtolower((string) parse_url($trimmed, PHP_URL_HOST));
+        $reqHost = strtolower((string) $request->getHost());
+        if (in_array($parsedHost, ['localhost', '127.0.0.1'], true) && !in_array($reqHost, ['localhost', '127.0.0.1'], true)) {
+            return null;
+        }
+
+        return $trimmed;
     }
 }
