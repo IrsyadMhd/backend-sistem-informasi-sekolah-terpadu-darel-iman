@@ -163,14 +163,30 @@ class ChildPortalGateService
         ];
 
         $candidates = $student->getPaymentIdentifierCandidates();
-        if (empty($candidates) || !$this->sipdeiService->isConfigured()) {
+        if (empty($candidates)) {
+            return [
+                'success' => false,
+                'http_status' => 404,
+                'sipdei_status' => self::STATUS_NIS_NOT_FOUND,
+                'message' => 'NIS pembayaran siswa belum terdaftar di sistem.',
+                'bills' => [],
+                'pagination' => null,
+                'payment_info' => $paymentInfo,
+                'student_context' => $studentContext,
+                'sipdei_meta' => [
+                    'nis_pembayaran' => null,
+                    'status_code' => 404,
+                    'message' => 'NIS pembayaran siswa kosong.',
+                ],
+            ];
+        }
+
+        if (!$this->sipdeiService->isConfigured()) {
             return [
                 'success' => false,
                 'http_status' => 503,
                 'sipdei_status' => self::STATUS_NOT_CONFIGURED,
-                'message' => empty($candidates)
-                    ? 'NIS pembayaran siswa belum terdaftar di SIMSIT.'
-                    : 'Layanan integrasi SIPDEI belum dikonfigurasi pada server.',
+                'message' => 'Layanan integrasi SIPDEI belum dikonfigurasi pada server.',
                 'bills' => [],
                 'pagination' => null,
                 'payment_info' => $paymentInfo,
@@ -178,7 +194,7 @@ class ChildPortalGateService
                 'sipdei_meta' => [
                     'nis_pembayaran' => $candidates[0] ?? null,
                     'status_code' => 503,
-                    'message' => 'SIPDEI belum dikonfigurasi atau NIS kosong.',
+                    'message' => 'SIPDEI belum dikonfigurasi.',
                 ],
             ];
         }
@@ -397,6 +413,44 @@ class ChildPortalGateService
         return $result;
     }
 
+    /**
+     * Evaluate portal access strictly from cached DB snapshot without triggering live SIPDEI HTTP calls.
+     * Used by paginated master-data listings (e.g. /dashboard/master/siswa) so status logic stays
+     * 100% consistent with Web & Mobile parent/student portals.
+     */
+    public function evaluatePortalAccessFromCacheOnly(Student $student): array
+    {
+        if (is_array($student->portal_gate_snapshot) && !empty($student->portal_gate_snapshot)) {
+            return $this->evaluatePortalAccessFromState($student, $student->portal_gate_snapshot);
+        }
+
+        $candidates = $student->getPaymentIdentifierCandidates();
+        $unit = $student->educationUnit;
+        $studentContext = [
+            'id' => $student->id,
+            'full_name' => $student->full_name,
+            'nis' => $student->nis,
+            'unit_id' => $student->unit_id,
+            'unit_name' => $unit?->name ?: 'Unit Pendidikan',
+            'program_type' => $unit?->program_type ?? 'fullday',
+        ];
+
+        $syntheticState = [
+            'sipdei_status' => empty($candidates)
+                ? self::STATUS_NIS_NOT_FOUND
+                : self::STATUS_SERVICE_UNAVAILABLE,
+            'bills' => [],
+            'student_context' => $studentContext,
+        ];
+
+        $result = $this->evaluatePortalAccessFromState($student, $syntheticState);
+        if (($result['payment_status'] ?? null) === self::GATE_PENDING_VERIFICATION && empty($result['manual_override'])) {
+            $result['reason'] = 'Menunggu verifikasi sinkronisasi SIPDEI.';
+        }
+
+        return $result;
+    }
+
     private function computeGateDecision(
         array $base,
         array $billingState,
@@ -459,8 +513,25 @@ class ChildPortalGateService
             ];
         }
 
-        // Evaluate current period bills (Asia/Jakarta); do NOT use next month to unlock current month
+        // Evaluate current period bills + previous unpaid bills (Asia/Jakarta); do NOT use next month to unlock
         $bills = $billingState['bills'];
+        $lockOnPreviousUnpaid = (bool) config('portal_gate.lock_on_previous_unpaid', true);
+
+        $previousUnpaidBills = array_values(array_filter($bills, function ($bill) use ($currentPeriod) {
+            $status = strtoupper((string) ($bill['status'] ?? 'UNPAID'));
+            if ($status === 'PAID') {
+                return false;
+            }
+            $bulan = $bill['metadata']['bulan_tagihan'] ?? null;
+            if ($bulan) {
+                return $bulan < $currentPeriod;
+            }
+            if (!empty($bill['due_date'])) {
+                return substr((string) $bill['due_date'], 0, 7) < $currentPeriod;
+            }
+            return false;
+        }));
+
         $currentBills = array_values(array_filter($bills, function ($bill) use ($currentPeriod) {
             $bulan = $bill['metadata']['bulan_tagihan'] ?? null;
             if ($bulan) {
@@ -472,11 +543,9 @@ class ChildPortalGateService
             return false;
         }));
 
-        // If no bills specifically for current month, check overdue prior unpaid bills or treat as NO_BILLS
-        $relevantBills = count($currentBills) > 0 ? $currentBills : array_values(array_filter($bills, function ($bill) use ($currentPeriod) {
-            $bulan = $bill['metadata']['bulan_tagihan'] ?? null;
-            return $bulan && $bulan < $currentPeriod && strtoupper((string) ($bill['status'] ?? '')) !== 'PAID';
-        }));
+        $relevantBills = $lockOnPreviousUnpaid
+            ? array_merge($previousUnpaidBills, $currentBills)
+            : (count($currentBills) > 0 ? $currentBills : $previousUnpaidBills);
 
         if (count($relevantBills) === 0) {
             return $base + [
@@ -490,6 +559,7 @@ class ChildPortalGateService
         $graceDays = max(0, (int) config('portal_gate.grace_period_days', 0));
         $hasPartial = false;
         $hasUnpaidPastGrace = false;
+        $hasPreviousUnpaid = count($previousUnpaidBills) > 0;
         $totalRemaining = 0;
 
         foreach ($relevantBills as $bill) {
@@ -500,6 +570,11 @@ class ChildPortalGateService
             $totalRemaining += (int) ($bill['remaining_amount'] ?? $bill['amount'] ?? 0);
             if ($st === 'PARTIAL') {
                 $hasPartial = true;
+            }
+            $bulan = $bill['metadata']['bulan_tagihan'] ?? (!empty($bill['due_date']) ? substr((string) $bill['due_date'], 0, 7) : null);
+            if ($bulan && $bulan < $currentPeriod) {
+                $hasUnpaidPastGrace = true;
+                continue;
             }
             $dueStr = $bill['due_date'] ?? null;
             if (!$dueStr) {
@@ -512,7 +587,7 @@ class ChildPortalGateService
             }
         }
 
-        if ($hasPartial) {
+        if ($hasPartial && !$hasPreviousUnpaid) {
             $locked = $gateEnabled && $lockOnUnpaid && (bool) config('portal_gate.lock_on_partial', true);
             return $base + [
                 'allowed' => !$locked,
@@ -530,7 +605,9 @@ class ChildPortalGateService
                 'payment_status' => self::GATE_UNPAID,
                 'gate_code' => $locked ? 'CHILD_PAYMENT_UNPAID' : null,
                 'total_remaining' => $totalRemaining,
-                'reason' => 'Tagihan SPP periode berjalan belum dibayar. Silakan lakukan pembayaran melalui menu Tagihan & SPP.',
+                'reason' => $hasPreviousUnpaid
+                    ? 'Terdapat tagihan SPP bulan sebelumnya yang belum dibayar. Silakan lakukan pembayaran melalui menu Tagihan & SPP.'
+                    : 'Tagihan SPP periode berjalan belum dibayar. Silakan lakukan pembayaran melalui menu Tagihan & SPP.',
             ];
         }
 
