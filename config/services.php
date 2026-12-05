@@ -41,6 +41,7 @@ return [
         'api_key' => env('SIPDEI_API_KEY'),
         'webhook_secret' => env('SIPDEI_WEBHOOK_SECRET'),
         'cache_ttl' => (int) env('SIPDEI_CACHE_TTL', 600),
+        'portal_sync_enabled' => (bool) env('SIPDEI_PORTAL_SYNC_ENABLED', true),
         'simulation_fixture_path' => env('SIPDEI_SIMULATION_FIXTURE_PATH', storage_path('app/simulation/sipdei_billing_fixtures.json')),
         'simulation_seed_path' => database_path('seeders/fixtures/sipdei_billing_fixtures.json'),
     ],
