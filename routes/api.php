@@ -107,6 +107,7 @@ use Illuminate\Support\Facades\Route;
 
 Route::get('/site-settings', [SiteSettingController::class, 'show']);
 Route::get('/mobile/config', [MobileAppConfigController::class, 'show']);
+Route::get('/public/branding-media/{path}', [MobileAppConfigController::class, 'serveBrandingMedia'])->where('path', '.*');
 Route::get('/equran/surah', [EQuranController::class, 'surahs']);
 Route::get('/equran/surah/{id}', [EQuranController::class, 'show']);
 Route::get('/equran/juz', [EQuranController::class, 'juzCatalog']);
@@ -170,6 +171,20 @@ Route::middleware(['auth:sanctum', 'can:sistem.master_data'])->group(function ()
     Route::post('/shalat/save-master', [EQuranController::class, 'saveMaster']);
     Route::delete('/v2/shalat/master-list/{id}', [EQuranController::class, 'deleteMaster']);
     Route::delete('/shalat/master-list/{id}', [EQuranController::class, 'deleteMaster']);
+});
+
+Route::get('/realtime/config', function () {
+    $enabled = config('broadcasting.default') === 'reverb' && ! empty(config('broadcasting.connections.reverb.key'));
+    $options = config('broadcasting.connections.reverb.options', []);
+    return response()->json([
+        'enabled' => $enabled,
+        'driver' => config('broadcasting.default'),
+        'key' => $enabled ? config('broadcasting.connections.reverb.key') : null,
+        'ws_host' => $enabled ? ($options['host'] ?? request()->getHost()) : null,
+        'ws_port' => $enabled ? (int) ($options['port'] ?? 8080) : null,
+        'scheme' => $enabled ? ($options['scheme'] ?? 'http') : 'http',
+        'auth_endpoint' => '/api/broadcasting/auth',
+    ]);
 });
 
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');

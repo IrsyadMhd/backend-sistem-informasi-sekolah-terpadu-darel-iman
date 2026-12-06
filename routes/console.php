@@ -17,3 +17,9 @@ Schedule::command('kbm:auto-close-sessions')->dailyAt('23:59');
 
 // Sinkronisasi status top up saldo belanja yang masih MENUNGGU ke SIPDEI setiap 2 menit
 Schedule::command('wallet:sync-pending-topups')->everyTwoMinutes()->withoutOverlapping();
+
+// Sinkronisasi berkala snapshot tagihan & gate portal SIPDEI (dinamis via config/env)
+Schedule::command('sipdei:sync-portal-gates')
+    ->everyFifteenMinutes()
+    ->withoutOverlapping()
+    ->when(fn () => (bool) config('services.sipdei.portal_sync_enabled', true));

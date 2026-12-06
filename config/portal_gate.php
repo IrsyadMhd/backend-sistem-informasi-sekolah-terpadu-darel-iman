@@ -14,6 +14,7 @@ return [
 
     // Kebijakan per kondisi pembayaran & NIS SIPDEI
     'lock_on_unpaid' => (bool) env('PORTAL_GATE_LOCK_ON_UNPAID', true),
+    'lock_on_previous_unpaid' => (bool) env('PORTAL_GATE_LOCK_ON_PREVIOUS_UNPAID', true),
     'lock_on_partial' => (bool) env('PORTAL_GATE_LOCK_ON_PARTIAL', true),
     'lock_on_nis_not_found' => (bool) env('PORTAL_GATE_LOCK_ON_NIS_NOT_FOUND', true),
     'lock_on_ambiguous_nis' => (bool) env('PORTAL_GATE_LOCK_ON_AMBIGUOUS_NIS', true),

@@ -99,6 +99,14 @@ class GateAttendanceController extends Controller
 
         $result = $this->gateService->recordCheckIn($validated, $request->user()?->id);
 
+        if (! empty($result['success'])) {
+            $sid = (string) ($result['data']['student_id'] ?? $validated['student_id'] ?? '');
+            $uid = (string) ($result['data']['unit_id'] ?? $validated['unit_id'] ?? '');
+            if ($sid !== '') {
+                \App\Support\RealtimeBroadcaster::student($sid, 'gate_attendance', $uid ?: null, ['action' => 'check_in']);
+            }
+        }
+
         return response()->json($result, $result['success'] ? 200 : 422);
     }
 
@@ -132,6 +140,14 @@ class GateAttendanceController extends Controller
         $this->assertStudentScope($request, $validated);
 
         $result = $this->gateService->recordCheckOut($validated, $request->user()?->id);
+
+        if (! empty($result['success'])) {
+            $sid = (string) ($result['data']['student_id'] ?? $validated['student_id'] ?? '');
+            $uid = (string) ($result['data']['unit_id'] ?? $validated['unit_id'] ?? '');
+            if ($sid !== '') {
+                \App\Support\RealtimeBroadcaster::student($sid, 'gate_attendance', $uid ?: null, ['action' => 'check_out']);
+            }
+        }
 
         return response()->json($result, $result['success'] ? 200 : 422);
     }

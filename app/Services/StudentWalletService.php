@@ -540,6 +540,15 @@ class StudentWalletService
             ];
         });
 
+        if ($notifyData) {
+            \App\Support\RealtimeBroadcaster::student(
+                (string) $notifyData['student']->id,
+                'wallet',
+                (string) ($notifyData['student']->unit_id ?? ''),
+                ['status' => 'SUKSES', 'balance' => $notifyData['balance']]
+            );
+        }
+
         if ($notifyData && class_exists(\App\Models\Notification::class)) {
             try {
                 $student = $notifyData['student'];

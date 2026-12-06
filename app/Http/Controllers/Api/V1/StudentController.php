@@ -62,40 +62,23 @@ class StudentController extends Controller
         );
 
         $gateService = app(ChildPortalGateService::class);
-        $gateSettings = ChildPortalGateService::getStudentGateSettings();
-        $gateEnabled = (bool) ($gateSettings['enabled'] ?? config('portal_gate.enabled', true));
-        $lockOnNisNotFound = (bool) ($gateSettings['lock_on_nis_not_found'] ?? config('portal_gate.lock_on_nis_not_found', true));
-        $allowPending = (bool) config('portal_gate.allow_on_service_unavailable', true);
 
-        $data->getCollection()->transform(function (Student $studentItem) use ($gateService, $gateEnabled, $lockOnNisNotFound, $allowPending) {
-            if ($studentItem->hasActivePortalGateOverride()) {
-                $studentItem->setAttribute('portal_gate_effective_unlocked', true);
-                $studentItem->setAttribute('portal_gate_payment_status', 'MANUAL_UNLOCK');
-                $studentItem->setAttribute('portal_gate_reason', $studentItem->portal_gate_unlock_reason ?: 'Akses portal dibuka manual oleh admin');
-                return $studentItem;
-            }
+        $data->getCollection()->transform(function (Student $studentItem) use ($gateService) {
+            $evaluated = $gateService->evaluatePortalAccessFromCacheOnly($studentItem);
+            $hasActiveOverride = $studentItem->hasActivePortalGateOverride();
 
-            if (is_array($studentItem->portal_gate_snapshot) && ! empty($studentItem->portal_gate_snapshot)) {
-                $evaluated = $gateService->evaluatePortalAccessFromState($studentItem, $studentItem->portal_gate_snapshot);
-                $studentItem->setAttribute('portal_gate_effective_unlocked', (bool) ($evaluated['allowed'] ?? true));
-                $studentItem->setAttribute('portal_gate_payment_status', $evaluated['payment_status'] ?? null);
-                $studentItem->setAttribute('portal_gate_reason', $evaluated['reason'] ?? null);
-                return $studentItem;
-            }
+            $studentItem->setAttribute('portal_gate_effective_unlocked', (bool) ($evaluated['allowed'] ?? false));
+            $studentItem->setAttribute('portal_gate_payment_status', $evaluated['payment_status'] ?? null);
+            $studentItem->setAttribute('portal_gate_reason', $evaluated['reason'] ?? ($hasActiveOverride ? ($studentItem->portal_gate_unlock_reason ?: 'Akses portal dibuka manual oleh admin') : null));
+            $studentItem->setAttribute('portal_gate_manual_override', (bool) ($evaluated['manual_override'] ?? false));
+            $studentItem->setAttribute('portal_gate_manual_partial_unlock', (bool) ($evaluated['manual_partial_unlock'] ?? false));
+            $studentItem->setAttribute('portal_gate_override_active', $hasActiveOverride);
+            $studentItem->setAttribute(
+                'sipdei_payment_id',
+                data_get($studentItem->portal_gate_snapshot, 'sipdei_meta.nis_pembayaran')
+                    ?: $studentItem->resolvePaymentIdentifier()
+            );
 
-            $hasNis = ! empty($studentItem->nis) || ! empty(data_get($studentItem->metadata, 'pembiayaan.nip_pembayaran'));
-            if (! $hasNis) {
-                $locked = $gateEnabled && $lockOnNisNotFound;
-                $studentItem->setAttribute('portal_gate_effective_unlocked', ! $locked);
-                $studentItem->setAttribute('portal_gate_payment_status', ChildPortalGateService::GATE_NIS_NOT_FOUND);
-                $studentItem->setAttribute('portal_gate_reason', 'NIS siswa belum terdaftar di SIPDEI.');
-                return $studentItem;
-            }
-
-            $locked = $gateEnabled && ! $allowPending;
-            $studentItem->setAttribute('portal_gate_effective_unlocked', ! $locked);
-            $studentItem->setAttribute('portal_gate_payment_status', ChildPortalGateService::GATE_PENDING_VERIFICATION);
-            $studentItem->setAttribute('portal_gate_reason', 'Menunggu verifikasi sinkronisasi SIPDEI.');
             return $studentItem;
         });
 
