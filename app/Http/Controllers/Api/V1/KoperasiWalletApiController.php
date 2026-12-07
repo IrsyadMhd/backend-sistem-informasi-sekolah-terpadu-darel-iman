@@ -156,8 +156,8 @@ class KoperasiWalletApiController extends Controller
             if ($providedKey !== '' && hash_equals($configuredKey, $providedKey)) {
                 return null;
             }
-        } elseif (app()->environment(['local', 'testing', 'simulation'])) {
-            // Di mode lokal tanpa KOPERASI_API_KEY, izinkan jika ada header X-Koperasi-Key apa pun atau user terautentikasi
+        } elseif (app()->environment(['local', 'testing', 'simulation', 'staging'])) {
+            // Di mode non-produksi (local/staging) tanpa KOPERASI_API_KEY, izinkan jika ada header X-Koperasi-Key atau user terautentikasi
             if ($providedKey !== '' || $request->user('sanctum')) {
                 return null;
             }
