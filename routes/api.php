@@ -21,6 +21,7 @@ use App\Http\Controllers\Api\V1\ClassController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\DashboardPemantauanController;
 use App\Http\Controllers\Api\V1\DivisionController;
+use App\Http\Controllers\Api\V1\DocumentIdentityController;
 use App\Http\Controllers\Api\V1\EducationUnitController;
 use App\Http\Controllers\Api\V1\EmployeeChatController;
 use App\Http\Controllers\Api\V1\RealtimeController;
@@ -352,6 +353,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/templates/{id}/reorder', [MutabaahEnterpriseController::class, 'reorderTemplate']);
 
     });
+    Route::get('/document-identity', [DocumentIdentityController::class, 'show']);
+    Route::get('/v1/document-identity', [DocumentIdentityController::class, 'show']);
     Route::post('/site-settings', [SiteSettingController::class, 'update'])
         ->middleware('can:sistem.pengaturan');
     Route::get('/admin/mobile-config', [MobileAppConfigController::class, 'adminShow'])

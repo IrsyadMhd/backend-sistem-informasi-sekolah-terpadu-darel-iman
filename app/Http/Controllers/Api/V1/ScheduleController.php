@@ -1315,27 +1315,34 @@ class ScheduleController extends Controller
         $programType = strtolower($unit?->program_type ?? 'fullday');
         $unitMetadata = is_array($unit?->metadata) ? $unit->metadata : (json_decode($unit?->metadata ?? '{}', true) ?: []);
 
+        $identity = app(\App\Services\DocumentIdentityService::class)->resolve($request->user(), $unit?->id ? (string) $unit->id : null);
+        $yayasan = $identity['yayasan'] ?? [];
+        $unitInfo = $identity['unit'] ?? [];
+        $signatory = $identity['signatory'] ?? null;
+
         return response()->json([
             'success' => true,
             'data' => [
                 'kop' => [
-                    'yayasan_nama' => $siteSettings?->school_name ?? 'YAYASAN DAR EL - IMAN',
-                    'yayasan_alamat' => $siteSettings?->address ?? null,
-                    'yayasan_telepon' => $siteSettings?->phone ?? null,
-                    'yayasan_email' => $siteSettings?->email ?? null,
-                    'yayasan_website' => $siteSettings?->website ?? null,
-                    'unit_nama' => $unit?->name ?? 'Unit Pendidikan',
-                    'unit_kode' => $unit?->code ?? null,
+                    'yayasan_nama' => $yayasan['name'] ?? null,
+                    'yayasan_alamat' => $yayasan['address'] ?? null,
+                    'yayasan_telepon' => $yayasan['phone'] ?? null,
+                    'yayasan_email' => $yayasan['email'] ?? null,
+                    'yayasan_website' => $yayasan['website'] ?? null,
+                    'unit_nama' => $unitInfo['name'] ?? ($unit?->name ?? null),
+                    'unit_kode' => $unitInfo['code'] ?? ($unit?->code ?? null),
                     'program_type' => $programType,
                     'is_boarding' => $programType === 'boarding',
-                    'npsn' => $unitMetadata['npsn'] ?? null,
-                    'akreditasi' => $unitMetadata['accreditation'] ?? null,
-                    'unit_alamat' => $unitMetadata['address'] ?? null,
-                    'unit_telepon' => $unitMetadata['phone'] ?? null,
-                    'unit_email' => $unitMetadata['email'] ?? null,
-                    'kepala_sekolah' => $unitMetadata['principal_name'] ?? null,
-                    'logo_yayasan' => $siteSettings?->logo_path ?? '/assets/images/logo.png',
-                    'logo_unit' => $unitMetadata['logo_url'] ?? null,
+                    'npsn' => $unitInfo['npsn'] ?? ($unitMetadata['npsn'] ?? null),
+                    'akreditasi' => $unitInfo['accreditation'] ?? ($unitMetadata['accreditation'] ?? null),
+                    'unit_alamat' => $unitInfo['address'] ?? ($unitMetadata['address'] ?? null),
+                    'unit_telepon' => $unitInfo['phone'] ?? ($unitMetadata['phone'] ?? null),
+                    'unit_email' => $unitInfo['email'] ?? ($unitMetadata['email'] ?? null),
+                    'kepala_sekolah' => $signatory['name'] ?? ($unitMetadata['principal_name'] ?? null),
+                    'logo_yayasan' => $yayasan['logo_url'] ?? null,
+                    'logo_unit' => ($identity['policy']['show_unit_logo'] ?? false) ? ($unitInfo['logo_url'] ?? null) : null,
+                    'show_unit_logo' => (bool) ($identity['policy']['show_unit_logo'] ?? false),
+                    'completeness' => $identity['completeness'] ?? null,
                 ],
                 'kelas' => [
                     'id' => $kelas->id,

@@ -42,9 +42,7 @@ class SiteSetting extends Model
 
     public static function current(): self
     {
-        return static::query()->firstOrCreate([], [
-            'footer_text' => 'Jl. Pendidikan No. 1, Kota Padang',
-        ]);
+        return static::query()->firstOrCreate([], []);
     }
 
     private function publicAssetUrl(?string $path): ?string

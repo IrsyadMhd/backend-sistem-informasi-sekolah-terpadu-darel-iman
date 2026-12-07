@@ -1141,7 +1141,7 @@ class MusyrifModuleController extends Controller
                         'santri' => $first->student?->full_name ?? 'Santri',
                         'nis' => $first->student?->nis ?? '-',
                         'kelas' => $first->student?->kelas?->nama_kelas ?? 'Asrama Pondok',
-                        'unit' => $first->student?->unit?->name ?? 'Ponpes Darel Iman',
+                        'unit' => $first->student?->unit?->name ?? '-',
                         'kegiatan' => $kegiatanSummary ?: 'Sholat Berjamaah',
                         'agenda_items' => $agendaItems->all(),
                         'kategori' => $kategoriLabel,
@@ -1399,7 +1399,7 @@ class MusyrifModuleController extends Controller
                     'name' => $student->full_name,
                     'nis' => $student->nis ?? '-',
                     'kelas' => $student->kelas?->nama_kelas ?? 'Asrama Pondok',
-                    'unit' => $student->unit?->name ?? 'Ponpes Darel Iman',
+                    'unit' => $student->unit?->name ?? '-',
                 ],
                 'period' => $period,
                 'period_label' => match ($period) {
