@@ -679,21 +679,27 @@ class MutabaahPortalService
         $unitMeta = is_array($unit?->metadata) ? $unit->metadata : [];
         $siteSetting = \App\Models\SiteSetting::current();
 
-        $foundationName = $siteSetting?->school_name ?? config('app.name', 'YAYASAN DAR EL-IMAN PADANG');
-        $unitName = $unit?->name ?? 'UNIT PENDIDIKAN TERPADU';
-        $unitMotto = $unitMeta['motto'] ?? $siteSetting?->motto ?? 'Membina Generasi Qur\'ani, Berkarakter & Berprestasi';
-        $unitAddress = $unitMeta['address'] ?? $unit?->address ?? $siteSetting?->address ?? 'Jl. Gurun Laweh No. 2, Nanggalo, Kota Padang';
-        $unitPhone = $unitMeta['phone'] ?? $unit?->phone ?? $siteSetting?->phone ?? '(0751) 705888';
-        $unitEmail = $unitMeta['email'] ?? $unit?->email ?? $siteSetting?->email ?? 'tu@dareliman.sch.id';
-        $unitNpsn = $unitMeta['npsn'] ?? $unit?->code ?? '';
-        $unitAkreditasi = $unitMeta['accreditation'] ?? $unitMeta['akreditasi'] ?? 'A';
+        $identityService = app(\App\Services\DocumentIdentityService::class);
+        $resolvedIdentity = $identityService->resolve(auth()->user(), $unit?->id ? (string) $unit->id : null);
+        $yayasan = $resolvedIdentity['yayasan'] ?? [];
+        $unitInfo = $resolvedIdentity['unit'] ?? [];
+        $signatory = $resolvedIdentity['signatory'] ?? null;
+
+        $foundationName = $yayasan['name'] ?? '';
+        $unitName = $unitInfo['name'] ?? ($unit?->name ?? '');
+        $unitMotto = $unitInfo['motto'] ?? ($yayasan['motto'] ?? '');
+        $unitAddress = $unitInfo['address'] ?? ($yayasan['address'] ?? '');
+        $unitPhone = $unitInfo['phone'] ?? ($yayasan['phone'] ?? '');
+        $unitEmail = $unitInfo['email'] ?? ($yayasan['email'] ?? '');
+        $unitNpsn = $unitInfo['npsn'] ?? ($unit?->code ?? '');
+        $unitAkreditasi = $unitInfo['accreditation'] ?? '';
 
         $className = $student->kelas?->nama_kelas ?? $student->kelas?->name ?? $student->schoolClass?->name ?? '-';
-        $waliKelasName = $student->kelas?->waliKelas?->full_name ?? $student->kelas?->waliKelas?->name ?? 'Wali Kelas';
-        $parentName = $student->parent?->full_name ?? data_get($student->metadata, 'nama_ayah') ?? data_get($student->metadata, 'nama_ibu') ?? 'Orang Tua / Wali';
+        $waliKelasName = $student->kelas?->waliKelas?->full_name ?? $student->kelas?->waliKelas?->name ?? '-';
+        $parentName = $student->parent?->full_name ?? data_get($student->metadata, 'nama_ayah') ?? data_get($student->metadata, 'nama_ibu') ?? '-';
 
-        $principalName = $unitMeta['principal_name'] ?? 'Pimpinan Unit';
-        $principalNip = $unitMeta['principal_nip'] ?? $unitMeta['niy'] ?? '-';
+        $principalName = $signatory['name'] ?? ($unitMeta['principal_name'] ?? '');
+        $principalNip = $signatory['niy'] ?? ($unitMeta['principal_nip'] ?? $unitMeta['niy'] ?? '');
 
         $summary = $this->periodSummary($student->id, $startOfWeek, $endOfWeek);
 
