@@ -62,6 +62,39 @@ class UserProfileResource extends JsonResource
             $permissions = collect(['*']);
         }
 
+        $unitPayload = null;
+        if ($unit) {
+            $unitMeta = is_array($unit->metadata) ? $unit->metadata : [];
+            $cleanStr = static function (mixed $val): ?string {
+                if ($val === null) {
+                    return null;
+                }
+                $trimmed = trim((string) $val);
+
+                return $trimmed === '' ? null : $trimmed;
+            };
+            $resolvedLogoUrl = $unit->logo_url
+                ?? $cleanStr($unitMeta['logo_url'] ?? $unitMeta['logo'] ?? null)
+                ?? (! empty($unitMeta['logo_path']) ? '/storage/' . ltrim((string) $unitMeta['logo_path'], '/') : null);
+
+            $unitPayload = [
+                'id' => $unit->id,
+                'name' => $unit->name,
+                'code' => $unit->code,
+                'level' => $unit->level,
+                'logo_url' => $resolvedLogoUrl,
+                'latitude' => $unit->latitude !== null ? (float) $unit->latitude : null,
+                'longitude' => $unit->longitude !== null ? (float) $unit->longitude : null,
+                'radius_meter' => $unit->radius_meter !== null ? (int) $unit->radius_meter : 30,
+                'address' => $cleanStr($unitMeta['address'] ?? null),
+                'phone' => $cleanStr($unitMeta['phone'] ?? null),
+                'npsn' => $cleanStr($unitMeta['npsn'] ?? null),
+                'sk_pendirian' => $cleanStr($unitMeta['sk_pendirian'] ?? null),
+                'motto' => $cleanStr($unitMeta['motto'] ?? $unitMeta['slogan'] ?? null),
+                'program_type' => $cleanStr($unit->program_type ?? null),
+            ];
+        }
+
         return [
             'id' => $this->id,
             'name' => $this->name,
@@ -71,16 +104,7 @@ class UserProfileResource extends JsonResource
             'avatar_url' => $avatarUrl,
             'employee' => $employeePayload,
             'is_active' => $this->is_active,
-            'unit' => $unit ? [
-                'id' => $unit->id,
-                'name' => $unit->name,
-                'code' => $unit->code,
-                'level' => $unit->level,
-                'logo_url' => $unit->logo_url,
-                'latitude' => $unit->latitude !== null ? (float) $unit->latitude : null,
-                'longitude' => $unit->longitude !== null ? (float) $unit->longitude : null,
-                'radius_meter' => $unit->radius_meter !== null ? (int) $unit->radius_meter : 30,
-            ] : null,
+            'unit' => $unitPayload,
             'unit_name' => $unit?->name,
             'unit_code' => $unit?->code,
             'user' => $userData,
