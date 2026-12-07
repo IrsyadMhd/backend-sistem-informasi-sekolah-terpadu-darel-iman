@@ -57,6 +57,9 @@ class SiteSettingController extends Controller
         // 4. Ambil konfigurasi penguncian portal siswa dari school_settings
         $setting['student_portal_gate'] = \App\Services\ChildPortalGateService::getStudentGateSettings();
 
+        // 5. Ambil konfigurasi operasional & preferensi breadcrumb dari school_settings (dinamis dari DB)
+        $setting = array_merge($setting, $this->loadOperationalAndUiSettings());
+
         return response()->json(['data' => $setting]);
     }
 
@@ -113,15 +116,35 @@ class SiteSettingController extends Controller
             'custom_manuals' => ['nullable'],
             'custom_labels' => ['nullable'],
             'student_portal_gate' => ['nullable'],
+            'breadcrumb_divider' => ['nullable', Rule::in(['chevron', 'slash', 'dot'])],
+            'breadcrumb_show_home' => ['nullable', 'boolean'],
+            'tahun_ajaran_aktif' => ['nullable', 'string', 'max:50'],
+            'semester_aktif' => ['nullable', Rule::in(['Ganjil', 'Genap'])],
+            'jam_masuk_gerbang' => ['nullable', 'string', 'max:10'],
+            'jam_pulang_gerbang' => ['nullable', 'string', 'max:10'],
+            'toleransi_keterlambatan_menit' => ['nullable', 'integer', 'min:0', 'max:180'],
+            'target_tahfizh_bawaan' => ['nullable', 'numeric', 'min:0', 'max:30'],
         ]);
 
         $customFaqsRaw = $data['custom_faqs'] ?? null;
         $customManualsRaw = $data['custom_manuals'] ?? null;
         $customLabelsRaw = $data['custom_labels'] ?? null;
         $studentPortalGateRaw = $data['student_portal_gate'] ?? null;
+        $operationalPayload = [
+            'tahun_ajaran_aktif' => $data['tahun_ajaran_aktif'] ?? null,
+            'semester_aktif' => $data['semester_aktif'] ?? null,
+            'jam_masuk_gerbang' => $data['jam_masuk_gerbang'] ?? null,
+            'jam_pulang_gerbang' => $data['jam_pulang_gerbang'] ?? null,
+            'toleransi_keterlambatan_menit' => $data['toleransi_keterlambatan_menit'] ?? null,
+            'target_tahfizh_bawaan' => $data['target_tahfizh_bawaan'] ?? null,
+        ];
+        $breadcrumbPayload = [
+            'breadcrumb_divider' => $data['breadcrumb_divider'] ?? null,
+            'breadcrumb_show_home' => $request->has('breadcrumb_show_home') ? $request->boolean('breadcrumb_show_home') : null,
+        ];
         $responseData = [];
 
-        DB::transaction(function () use ($request, $data, $customFaqsRaw, $customManualsRaw, $customLabelsRaw, $studentPortalGateRaw, &$responseData) {
+        DB::transaction(function () use ($request, $data, $customFaqsRaw, $customManualsRaw, $customLabelsRaw, $studentPortalGateRaw, $operationalPayload, $breadcrumbPayload, &$responseData) {
             $setting = SiteSetting::current();
             $oldData = $setting->only(array_keys($data));
 
@@ -138,7 +161,24 @@ class SiteSettingController extends Controller
                 }
             }
 
-            unset($data['logo'], $data['favicon'], $data['remove_logo'], $data['remove_favicon'], $data['custom_faqs'], $data['custom_manuals'], $data['custom_labels'], $data['student_portal_gate']);
+            unset(
+                $data['logo'],
+                $data['favicon'],
+                $data['remove_logo'],
+                $data['remove_favicon'],
+                $data['custom_faqs'],
+                $data['custom_manuals'],
+                $data['custom_labels'],
+                $data['student_portal_gate'],
+                $data['breadcrumb_divider'],
+                $data['breadcrumb_show_home'],
+                $data['tahun_ajaran_aktif'],
+                $data['semester_aktif'],
+                $data['jam_masuk_gerbang'],
+                $data['jam_pulang_gerbang'],
+                $data['toleransi_keterlambatan_menit'],
+                $data['target_tahfizh_bawaan']
+            );
 
             $setting->fill($data)->save();
 
@@ -188,6 +228,31 @@ class SiteSettingController extends Controller
                 }
             }
 
+            // 3c. Simpan kebijakan operasional (6 field) ke school_settings
+            $existingExtras = $this->loadOperationalAndUiSettings();
+            $opToSave = [
+                'tahun_ajaran_aktif' => $operationalPayload['tahun_ajaran_aktif'] ?? $existingExtras['tahun_ajaran_aktif'],
+                'semester_aktif' => $operationalPayload['semester_aktif'] ?? $existingExtras['semester_aktif'],
+                'jam_masuk_gerbang' => $operationalPayload['jam_masuk_gerbang'] ?? $existingExtras['jam_masuk_gerbang'],
+                'jam_pulang_gerbang' => $operationalPayload['jam_pulang_gerbang'] ?? $existingExtras['jam_pulang_gerbang'],
+                'toleransi_keterlambatan_menit' => $operationalPayload['toleransi_keterlambatan_menit'] !== null
+                    ? (int) $operationalPayload['toleransi_keterlambatan_menit']
+                    : (int) $existingExtras['toleransi_keterlambatan_menit'],
+                'target_tahfizh_bawaan' => $operationalPayload['target_tahfizh_bawaan'] !== null
+                    ? (string) $operationalPayload['target_tahfizh_bawaan']
+                    : (string) $existingExtras['target_tahfizh_bawaan'],
+            ];
+            $this->saveSchoolSetting('operational_policy', $opToSave, 'Kebijakan Operasional, Absensi Gerbang, dan Target Tahfizh Bawaan');
+
+            // 3d. Simpan preferensi breadcrumb UI (2 field) ke school_settings
+            $uiBreadcrumbToSave = [
+                'breadcrumb_divider' => $breadcrumbPayload['breadcrumb_divider'] ?? $existingExtras['breadcrumb_divider'],
+                'breadcrumb_show_home' => $breadcrumbPayload['breadcrumb_show_home'] !== null
+                    ? (bool) $breadcrumbPayload['breadcrumb_show_home']
+                    : (bool) $existingExtras['breadcrumb_show_home'],
+            ];
+            $this->saveSchoolSetting('ui_breadcrumb_preferences', $uiBreadcrumbToSave, 'Preferensi Tampilan Breadcrumb Antarmuka Global');
+
             // 4. Catat audit trail perubahan konfigurasi (token rahasia disanitasi)
             $this->recordSettingAudit($request, $oldData, $data, [
                 'has_faqs_update' => $faqsSaved !== null,
@@ -199,6 +264,7 @@ class SiteSettingController extends Controller
 
             $result = $setting->fresh()->toArray();
             $result['student_portal_gate'] = \App\Services\ChildPortalGateService::getStudentGateSettings();
+            $result = array_merge($result, $opToSave, $uiBreadcrumbToSave);
             if ($faqsSaved !== null) {
                 $result['custom_faqs'] = $faqsSaved;
             } else {
@@ -246,6 +312,51 @@ class SiteSettingController extends Controller
         }
 
         $setting->{$column} = $request->file($input)->store($directory, 'public');
+    }
+
+    private function loadOperationalAndUiSettings(): array
+    {
+        $activeYearName = DB::table('academic_years')
+            ->where('is_active', true)
+            ->value('name') ?: '2026/2027';
+
+        $defaults = [
+            'tahun_ajaran_aktif' => $activeYearName,
+            'semester_aktif' => 'Ganjil',
+            'jam_masuk_gerbang' => '07:15',
+            'jam_pulang_gerbang' => '15:30',
+            'toleransi_keterlambatan_menit' => 15,
+            'target_tahfizh_bawaan' => '1.0',
+            'breadcrumb_divider' => 'chevron',
+            'breadcrumb_show_home' => true,
+        ];
+
+        $opRow = DB::table('school_settings')->where('setting_key', 'operational_policy')->first();
+        if ($opRow && $opRow->setting_value !== null) {
+            $parsed = is_string($opRow->setting_value) ? json_decode($opRow->setting_value, true) : $opRow->setting_value;
+            if (is_array($parsed)) {
+                foreach (['tahun_ajaran_aktif', 'semester_aktif', 'jam_masuk_gerbang', 'jam_pulang_gerbang', 'toleransi_keterlambatan_menit', 'target_tahfizh_bawaan'] as $k) {
+                    if (array_key_exists($k, $parsed) && $parsed[$k] !== null && $parsed[$k] !== '') {
+                        $defaults[$k] = $parsed[$k];
+                    }
+                }
+            }
+        }
+
+        $bcRow = DB::table('school_settings')->where('setting_key', 'ui_breadcrumb_preferences')->first();
+        if ($bcRow && $bcRow->setting_value !== null) {
+            $parsed = is_string($bcRow->setting_value) ? json_decode($bcRow->setting_value, true) : $bcRow->setting_value;
+            if (is_array($parsed)) {
+                if (!empty($parsed['breadcrumb_divider'])) {
+                    $defaults['breadcrumb_divider'] = $parsed['breadcrumb_divider'];
+                }
+                if (array_key_exists('breadcrumb_show_home', $parsed)) {
+                    $defaults['breadcrumb_show_home'] = (bool) $parsed['breadcrumb_show_home'];
+                }
+            }
+        }
+
+        return $defaults;
     }
 
     private function saveSchoolSetting(string $key, array $value, ?string $description = null): void
