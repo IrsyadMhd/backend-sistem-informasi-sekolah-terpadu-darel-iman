@@ -901,6 +901,25 @@ class MusyrifModuleController extends Controller
         $user = $request->user();
         abort_unless($user, 401, 'Unauthenticated.');
 
+        $params = $request->except(['refresh', 'fresh', '_t']);
+        $cacheKey = 'musyrif_dash_' . $user->id . '_' . md5(json_encode($params));
+        $forceRefresh = $request->boolean('refresh') || $request->boolean('fresh') || app()->runningUnitTests();
+
+        if ($forceRefresh) {
+            \Illuminate\Support\Facades\Cache::forget($cacheKey);
+            $payload = $this->buildDashboardPayload($request, $user);
+        } else {
+            $payload = \Illuminate\Support\Facades\Cache::remember($cacheKey, 45, function () use ($request, $user) {
+                return $this->buildDashboardPayload($request, $user);
+            });
+        }
+
+        return response()->json($payload);
+    }
+
+    private function buildDashboardPayload(Request $request, $user): array
+    {
+
         $academicPeriodService = app(\App\Services\AcademicPeriodService::class);
         $activeAcademicYear = $academicPeriodService->getActiveYear();
         $activeSemester = $academicPeriodService->getActiveSemester($activeAcademicYear?->id);
@@ -1236,7 +1255,7 @@ class MusyrifModuleController extends Controller
             ];
         })->values()->all();
 
-        return response()->json([
+        return [
             'success' => true,
             'message' => 'Dashboard Musyrif Asrama berhasil dimuat.',
             'data' => [
@@ -1272,7 +1291,7 @@ class MusyrifModuleController extends Controller
                     'mutabaah_logs' => $mutabaahLogs,
                 ],
             ],
-        ]);
+        ];
     }
 
     /**

@@ -93,6 +93,7 @@ use App\Http\Controllers\Api\V1\TeacherPortalController;
 use App\Http\Controllers\Api\V1\TujuanPembelajaranController;
 use App\Http\Controllers\Api\V1\UserAccountController;
 use App\Http\Controllers\Api\V1\SystemMaintenanceController;
+use App\Http\Controllers\Api\V1\SystemMonitorController;
 use App\Http\Controllers\Api\V1\SupervisiKbmController;
 use App\Http\Controllers\Api\V1\KurasiSoalController;
 use App\Http\Controllers\Api\V1\MunaqasyahTahfizhController;
@@ -389,6 +390,17 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('/export/{table}', [SystemMaintenanceController::class, 'export']);
             Route::post('/import/{table}', [SystemMaintenanceController::class, 'import']);
             Route::get('/template/{table}', [SystemMaintenanceController::class, 'template']);
+        });
+    }
+
+    // Pusat Monitoring Sistem & Log (Khusus Super Admin)
+    foreach (['system-monitor', 'v1/system-monitor'] as $monitorPrefix) {
+        Route::prefix($monitorPrefix)->middleware('role:Super Admin|super_admin')->group(function () {
+            Route::get('/overview', [SystemMonitorController::class, 'overview']);
+            Route::get('/logs', [SystemMonitorController::class, 'logs']);
+            Route::get('/audit-trail', [SystemMonitorController::class, 'auditTrail']);
+            Route::post('/actions/clear-cache', [SystemMonitorController::class, 'clearCache']);
+            Route::post('/actions/retry-failed-jobs', [SystemMonitorController::class, 'retryFailedJobs']);
         });
     }
 
@@ -1530,7 +1542,7 @@ Route::middleware('auth:sanctum')->group(function () {
         // Unified Chat Alias Routes (/api/chat/*)
         // Role-scoped: portal (Orang Tua/Siswa) + seluruh role staf sekolah.
         $staffChatRoles = 'Guru|Guru Mata Pelajaran|Guru PAI|Pembimbing|Wali Kelas|Guru Tahfizh|Musyrif|Musyrifah|Musyrif / Musyrifah|Guru BK|Kepala Sekolah|Tata Usaha|TU|Operator|Divisi Pendidikan|Waka Kurikulum|Waka Kesiswaan|Wakil Kepala Sekolah|Admin|Super Admin|Pengurus Yayasan|Ketua Yayasan|Sekretaris Yayasan|Bendahara Yayasan|Kepala Bidang Pendidikan|Divisi Kurikulum|Divisi Kesiswaan|Divisi Bahasa|Divisi Program Khusus|Wakil Kurikulum|Wakil Kesiswaan|super_admin|Yayasan|ketua_yayasan|sekretaris_yayasan|bendahara_yayasan|pengurus_yayasan|kepala_sekolah|kepsek|divisi_pendidikan|tata_usaha|tu|guru|guru_mata_pelajaran|walas|wali_kelas|guru_tahfizh|guru_bk|operator|musyrif';
-        Route::prefix('chat')->middleware('role:Orang Tua|Siswa|Guru|Guru Mata Pelajaran|Guru PAI|Pembimbing|Wali Kelas|Guru Tahfizh|Musyrif|Musyrifah|Musyrif / Musyrifah|Guru BK|Kepala Sekolah|Tata Usaha|TU|Operator|Divisi Pendidikan|Waka Kurikulum|Waka Kesiswaan|Wakil Kepala Sekolah|Admin|Super Admin|Pengurus Yayasan|Ketua Yayasan|Sekretaris Yayasan|Bendahara Yayasan')->group(function () use ($staffChatRoles) {
+        Route::prefix('chat')->middleware('role:Orang Tua|Siswa|Alumni|' . $staffChatRoles)->group(function () use ($staffChatRoles) {
             Route::get('/capabilities', [EmployeeChatController::class, 'getCapabilities']);
             Route::post('/presence', [EmployeeChatController::class, 'updatePresence']);
 

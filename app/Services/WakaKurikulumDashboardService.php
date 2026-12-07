@@ -124,7 +124,7 @@ class WakaKurikulumDashboardService
                     'kkm' => $s->kkm ?? 75,
                     'jp' => $s->jam_pelajaran ?? '-',
                 ])->values(),
-            'schedules' => $scheduleQuery()->with(['subject:id,nama_mapel,name', 'teacher:id,nama_lengkap', 'kelas:id,nama_kelas'])
+            'schedules' => $scheduleQuery()->with(['subject:id,nama_mapel,name', 'teacher:id,full_name', 'kelas:id,nama_kelas'])
                 ->latest()
                 ->limit(50)
                 ->get()
@@ -134,7 +134,7 @@ class WakaKurikulumDashboardService
                     'waktu' => trim(($sc->time_start ?: '-') . ' - ' . ($sc->time_end ?: '-')),
                     'mapel' => $sc->subject?->nama_mapel ?: $sc->subject?->name ?: $sc->activity_name ?: '-',
                     'kelas' => $sc->kelas?->nama_kelas ?: '-',
-                    'guru' => $sc->teacher?->nama_lengkap ?: '-',
+                    'guru' => $sc->teacher?->full_name ?: '-',
                     'status' => $sc->is_active ? 'Aktif' : 'Nonaktif',
                 ])->values(),
             'cp' => $cpQuery()->with(['subject:id,nama_mapel,name', 'unitPendidikan:id,name'])

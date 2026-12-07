@@ -4151,6 +4151,36 @@ class StudentParentPortalController extends Controller
 
     public function accessStatus(Request $request): JsonResponse
     {
+        $user = $request->user();
+        if ($user) {
+            $isPureParentOrStudent = $user->hasAnyRole(['Orang Tua', 'orang_tua', 'Parent', 'parent', 'wali', 'Wali Murid', 'Siswa', 'siswa', 'Student', 'student']);
+            $isStaffOrAdmin = $user->hasAnyRole([
+                'Super Admin', 'SuperAdmin', 'super_admin', 'superadmin',
+                'Admin', 'admin', 'Admin Sistem',
+                'Yayasan', 'yayasan', 'Ketua Yayasan', 'Pengurus Yayasan', 'Bendahara Yayasan',
+                'Divisi Pendidikan', 'Kepala Bidang Pendidikan',
+                'Kepala Sekolah', 'kepala_sekolah', 'Waka Kurikulum', 'Waka Kesiswaan',
+                'Tata Usaha', 'TU', 'tu', 'tata_usaha', 'Operator', 'operator',
+                'Guru', 'guru', 'Guru Tahfizh', 'Guru BK', 'Wali Kelas', 'Musyrif', 'musyrif',
+            ]);
+
+            // Portal Gate SPP/SIPDEI hanya berlaku untuk akun Orang Tua & Siswa, bukan Super Admin / Staff
+            if ($isStaffOrAdmin && ! $isPureParentOrStudent) {
+                return response()->json([
+                    'success' => true,
+                    'data' => [
+                        'allowed' => true,
+                        'gate_blocked' => false,
+                        'is_unlocked' => true,
+                        'gate_code' => null,
+                        'reason' => 'Bypass akses administrator & staf.',
+                        'allowed_tabs' => null,
+                        'cbt_enabled' => true,
+                    ],
+                ]);
+            }
+        }
+
         $student = $this->getStudentContext($request);
         if (! $student) {
             return response()->json(['success' => false, 'message' => 'Data siswa tidak ditemukan.'], 404);

@@ -27,7 +27,18 @@ class WakaKurikulumDashboardController extends Controller
             ], 401);
         }
 
-        $data = $this->service->getDashboardOverview($user, $request->all());
+        $params = $request->except(['refresh', 'fresh', '_t']);
+        $cacheKey = 'waka_kurikulum_dash_' . $user->id . '_' . md5(json_encode($params));
+        $forceRefresh = $request->boolean('refresh') || $request->boolean('fresh') || app()->runningUnitTests();
+
+        if ($forceRefresh) {
+            \Illuminate\Support\Facades\Cache::forget($cacheKey);
+            $data = $this->service->getDashboardOverview($user, $request->all());
+        } else {
+            $data = \Illuminate\Support\Facades\Cache::remember($cacheKey, 45, function () use ($user, $request) {
+                return $this->service->getDashboardOverview($user, $request->all());
+            });
+        }
 
         return response()->json([
             'success' => true,

@@ -42,6 +42,7 @@ class EnsureFoundationReadOnly
                     // Izinkan mutation hanya pada profil pribadi dan notifikasi pribadi
                     $isAllowedProfile = $request->is('api/foundation/profile', 'api/foundation/profile/*', 'api/profile', 'api/profile/*');
                     $isAllowedNotification = $request->is('api/foundation/notifications', 'api/foundation/notifications/*', 'api/notifications');
+                    $isAllowedPresence = $request->is('api/chat/presence', 'api/v1/chat/presence');
 
                     $isFoundationManager = ($policy !== null && ($policy['portal_group'] ?? '') === 'foundation' && ($policy['can_manage_global_access'] ?? false))
                         || RoleName::userHasAny($user, ['Pengurus Yayasan', 'pengurus_yayasan']);
@@ -80,7 +81,7 @@ class EnsureFoundationReadOnly
                         && $request->is('api/academic-calendar', 'api/academic-calendar/*')
                         && $user->hasAnyPermission(['academic.calendar.manage', 'academic.calendar.approve', 'academic.manage', 'sistem.master_data']);
 
-                    if (! $isAllowedProfile && ! $isAllowedNotification && ! $isAllowedGlobalPersonnel && ! $isAllowedAssessmentFormula && ! $isAllowedWorshipAssessment && ! $isAllowedCalendarApproval && ! $isAllowedCalendarGovernance) {
+                    if (! $isAllowedProfile && ! $isAllowedNotification && ! $isAllowedPresence && ! $isAllowedGlobalPersonnel && ! $isAllowedAssessmentFormula && ! $isAllowedWorshipAssessment && ! $isAllowedCalendarApproval && ! $isAllowedCalendarGovernance) {
                         return response()->json([
                             'status' => 'error',
                             'message' => 'Akses ditolak. Role dengan mode baca saja (read-only) tidak memiliki akses mutasi data operasional.',

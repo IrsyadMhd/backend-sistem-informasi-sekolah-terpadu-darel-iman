@@ -17,10 +17,40 @@ class AlumniPortalController extends Controller
             return null;
         }
 
-        return Student::query()
+        $own = Student::query()
             ->with(['educationUnit', 'kelas'])
             ->where('user_id', $user->id)
             ->first();
+
+        if ($own) {
+            return $own;
+        }
+
+        // Super Admin Preview Mode: izinkan Super Admin melihat pratinjau Portal Alumni
+        if ($user->hasAnyRole(['Super Admin', 'SuperAdmin', 'super_admin'])) {
+            if ($request->filled('student_id')) {
+                $byParam = Student::query()
+                    ->with(['educationUnit', 'kelas'])
+                    ->find($request->input('student_id'));
+                if ($byParam) {
+                    return $byParam;
+                }
+            }
+
+            $alumniSample = Student::query()
+                ->with(['educationUnit', 'kelas'])
+                ->where(function ($q) {
+                    $q->where('metadata->status_alumni', '!=', null)
+                        ->orWhere('metadata->tahun_lulus', '!=', null)
+                        ->orWhere('is_active', false);
+                })
+                ->orderByDesc('updated_at')
+                ->first();
+
+            return $alumniSample ?? Student::query()->with(['educationUnit', 'kelas'])->first();
+        }
+
+        return null;
     }
 
     public function dashboard(Request $request): JsonResponse

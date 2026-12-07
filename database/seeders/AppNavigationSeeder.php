@@ -646,6 +646,18 @@ class AppNavigationSeeder extends Seeder
                         'sort_order' => 6,
                         'platform' => 'web',
                     ],
+                    [
+                        'id' => 'pengaturan-monitoring-sistem',
+                        'name' => 'Pusat Monitoring Sistem & Log',
+                        'name_mobile' => 'Monitoring Sistem',
+                        'path' => '/dashboard/monitoring-sistem',
+                        'icon' => 'Activity',
+                        'icon_mobile' => 'activity',
+                        'required_permissions' => ['sistem.pengaturan'],
+                        'target_roles' => ['Super Admin'],
+                        'sort_order' => 7,
+                        'platform' => 'web',
+                    ],
                 ],
             ],
             [
