@@ -54,7 +54,7 @@ class StudentController extends Controller
 
         $data = $this->studentRepository->paginate(
             search: (string) $request->validated('search', ''),
-            perPage: (int) $request->validated('per_page', 15),
+            perPage: min(max((int) $request->validated('per_page', 15), 1), 100),
             unitId: $effectiveUnitId,
             canAccessAllUnits: $canAccessAllUnits && empty($requestedUnitId),
             kelasId: $requestedKelasId,

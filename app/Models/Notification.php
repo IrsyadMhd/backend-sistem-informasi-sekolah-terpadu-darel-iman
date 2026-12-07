@@ -49,7 +49,15 @@ class Notification extends Model
     public static function usesCanonicalSchema(): bool
     {
         if (! static::$canonicalResolved) {
-            static::$canonicalSchema = ! \Illuminate\Support\Facades\Schema::hasColumn('notifications', 'user_id');
+            if (app()->runningUnitTests()) {
+                static::$canonicalSchema = ! \Illuminate\Support\Facades\Schema::hasColumn('notifications', 'user_id');
+            } else {
+                static::$canonicalSchema = (bool) \Illuminate\Support\Facades\Cache::remember(
+                    'schema:notifications:canonical',
+                    3600,
+                    fn () => ! \Illuminate\Support\Facades\Schema::hasColumn('notifications', 'user_id')
+                );
+            }
             static::$canonicalResolved = true;
         }
 

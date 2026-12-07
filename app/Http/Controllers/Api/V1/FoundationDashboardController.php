@@ -35,7 +35,18 @@ class FoundationDashboardController extends Controller
             'period' => $request->query('period', 'year'),
         ];
 
-        $data = $this->service->getDashboardOverview($filters);
+        $userId = $request->user()?->id ?? 'guest';
+        $cacheKey = 'foundation_dash_' . $userId . '_' . md5(json_encode($filters));
+        $forceRefresh = $request->boolean('refresh') || $request->boolean('fresh') || app()->runningUnitTests();
+
+        if ($forceRefresh) {
+            \Illuminate\Support\Facades\Cache::forget($cacheKey);
+            $data = $this->service->getDashboardOverview($filters);
+        } else {
+            $data = \Illuminate\Support\Facades\Cache::remember($cacheKey, 45, function () use ($filters) {
+                return $this->service->getDashboardOverview($filters);
+            });
+        }
 
         return response()->json([
             'status' => 'success',

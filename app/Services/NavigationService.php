@@ -374,10 +374,20 @@ class NavigationService
         }
 
         // 6. Strict scoping untuk modul dan menu Pengaturan:
+        // Menu Pusat Monitoring Sistem & Log hanya boleh diakses Super Admin.
+        if ($menu->id === 'pengaturan-monitoring-sistem'
+            || str_starts_with((string) $menu->path, '/dashboard/monitoring-sistem')) {
+            $isStrictSuperAdmin = RoleName::userHasAny($user, ['super admin', 'superadmin', 'super_admin'])
+                || (bool) ($user->is_superadmin ?? false);
+            if (! $isStrictSuperAdmin) {
+                return false;
+            }
+        }
+
         // Role Kepala Sekolah dilarang mengakses modul maupun menu pengaturan institusi.
         if ($menu->module_id === 'pengaturan'
             || str_starts_with((string) $menu->path, '/dashboard/pengaturan')
-            || in_array($menu->id, ['set-sekolah', 'master-opsi-bisnis', 'set-mobile', 'pengaturan-info-sekolah', 'pengaturan-menu-navigasi', 'pengaturan-pusat-data-sistem'], true)) {
+            || in_array($menu->id, ['set-sekolah', 'master-opsi-bisnis', 'set-mobile', 'pengaturan-info-sekolah', 'pengaturan-menu-navigasi', 'pengaturan-pusat-data-sistem', 'pengaturan-monitoring-sistem'], true)) {
             $isKepalaSekolah = RoleName::userHasAny($user, [
                 'kepala sekolah', 'kepala_sekolah', 'kepsek',
             ]);

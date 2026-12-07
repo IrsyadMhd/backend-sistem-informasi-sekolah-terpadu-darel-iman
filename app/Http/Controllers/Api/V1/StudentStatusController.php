@@ -226,10 +226,20 @@ class StudentStatusController extends Controller
 
         // 3. Cegah penghapusan jika tercatat pada riwayat mutasi siswa
         if (\Illuminate\Support\Facades\Schema::hasTable('student_mutations')) {
+            $hasToStatus = \Illuminate\Support\Facades\Schema::hasColumn('student_mutations', 'to_status');
+            $hasFromStatus = \Illuminate\Support\Facades\Schema::hasColumn('student_mutations', 'from_status');
             $mutationCount = \Illuminate\Support\Facades\DB::table('student_mutations')
-                ->where(function ($q) use ($status) {
-                    $q->where('to_status', $status->code)
-                        ->orWhere('from_status', $status->code);
+                ->where(function ($q) use ($status, $hasToStatus, $hasFromStatus) {
+                    if ($hasToStatus) {
+                        $q->orWhere('to_status', $status->code);
+                    }
+                    if ($hasFromStatus) {
+                        $q->orWhere('from_status', $status->code);
+                    }
+                    if (! $hasToStatus && ! $hasFromStatus) {
+                        $q->where('jenis_mutasi', $status->code)
+                            ->orWhere('status', $status->code);
+                    }
                 })
                 ->count();
 

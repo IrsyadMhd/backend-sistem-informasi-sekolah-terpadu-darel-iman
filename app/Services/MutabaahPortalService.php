@@ -189,7 +189,7 @@ class MutabaahPortalService
                     $templateItems = $template->items()->where('is_active', true)->get();
                     $validUserId = $student->user_id
                         ?? $student->parent?->user_id
-                        ?? \App\Models\User::role(['Super Admin', 'super_admin'])->value('id')
+                        ?? \App\Models\User::whereHas('roles', fn ($q) => $q->whereIn('name', ['Super Admin', 'super_admin']))->value('id')
                         ?? \App\Models\User::value('id');
 
                     DB::table('mutabaah_daily_headers')->insert([
@@ -226,7 +226,7 @@ class MutabaahPortalService
                 if ($header) {
                     $validUserId = $student->user_id
                         ?? $student->parent?->user_id
-                        ?? \App\Models\User::role(['Super Admin', 'super_admin'])->value('id')
+                        ?? \App\Models\User::whereHas('roles', fn ($q) => $q->whereIn('name', ['Super Admin', 'super_admin']))->value('id')
                         ?? \App\Models\User::value('id');
 
                     $progSettingInit = DB::table('education_program_settings')

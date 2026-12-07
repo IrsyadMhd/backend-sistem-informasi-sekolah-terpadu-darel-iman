@@ -69,13 +69,31 @@ class SuperAdminDashboardService
                 'is_active' => (bool) $s->is_active,
             ]);
 
+        // Canonical teacher scope matching EducationUnitController::teacherQuery & FoundationDashboardService
+        $applyTeacherScope = function ($query) {
+            return $query->where(function ($teacher) {
+                $teacher
+                    ->whereHas('teacherBridge')
+                    ->orWhereHas('teachings', fn ($teaching) => $teaching->where('aktif', true))
+                    ->orWhereHas('position', function ($position) {
+                        $position
+                            ->whereIn('level_jabatan', [8, 9])
+                            ->orWhere(function ($name) {
+                                $likeOp = DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
+                                $name->where('name', $likeOp, '%guru%')
+                                    ->orWhere('name', $likeOp, '%pendidik%');
+                            });
+                    });
+            });
+        };
+
         // 2. KPI Metrics (Strict DB aggregates, scoped to unit if selected)
         if ($unitFilter) {
             $unitModel = EducationUnit::find($unitFilter);
             $totalUnits = $unitModel ? 1 : 0;
             $activeUnits = ($unitModel && $unitModel->is_active) ? 1 : 0;
             $totalEmployees = $unitModel ? $unitModel->employees()->count() : 0;
-            $totalTeachers = $unitModel ? $unitModel->teachers()->count() : 0;
+            $totalTeachers = $unitModel ? $applyTeacherScope($unitModel->employees())->count() : 0;
             $totalStudents = $unitModel ? $unitModel->students()->count() : 0;
 
             // Total parents of students in this unit
@@ -100,12 +118,7 @@ class SuperAdminDashboardService
             $totalUnits = EducationUnit::count();
             $activeUnits = EducationUnit::where('is_active', true)->count();
             $totalEmployees = Employee::count();
-            $totalTeachers = Employee::where(function ($q) {
-                $q->where('status_pegawai', 'like', '%Guru%')
-                  ->orWhereHas('position', function ($p) {
-                      $p->where('name', 'like', '%Guru%');
-                  });
-            })->count();
+            $totalTeachers = $applyTeacherScope(Employee::query())->count();
             $totalStudents = Student::count();
             $totalParents = ParentModel::count();
             $totalClasses = Kelas::count();
@@ -205,7 +218,12 @@ class SuperAdminDashboardService
         ];
 
         // 4. Tables Data - Units summary (dynamic, no hardcoded limit 10)
-        $unitQuery = EducationUnit::withCount(['students', 'employees', 'teachers', 'classes']);
+        $unitQuery = EducationUnit::withCount([
+            'students',
+            'employees',
+            'employees as teachers_count' => fn ($q) => $applyTeacherScope($q),
+            'classes',
+        ]);
         if ($unitFilter) {
             $unitQuery->where('id', $unitFilter);
         }
