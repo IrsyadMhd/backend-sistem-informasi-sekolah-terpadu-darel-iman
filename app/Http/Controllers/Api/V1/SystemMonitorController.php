@@ -545,6 +545,21 @@ class SystemMonitorController extends Controller
 
     private function checkWebsocket(): array
     {
+        $broadcastDriver = strtolower((string) config('broadcasting.default', 'null'));
+        if (in_array($broadcastDriver, ['null', 'log', ''], true)) {
+            return [
+                'key' => 'websocket',
+                'name' => 'Realtime WebSocket',
+                'status' => 'healthy',
+                'latency_ms' => null,
+                'summary' => "Nonaktif sesuai konfigurasi (driver: {$broadcastDriver})",
+                'details' => [
+                    'driver' => $broadcastDriver ?: 'null',
+                    'connected' => false,
+                ],
+            ];
+        }
+
         $host = (string) env('WS_HEALTH_HOST', '127.0.0.1');
         $port = (int) env('WS_PORT', 6001);
         $start = microtime(true);
