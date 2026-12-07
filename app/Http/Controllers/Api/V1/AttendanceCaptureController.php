@@ -8,10 +8,13 @@ use App\Models\LessonAttendanceSession;
 use App\Models\Student;
 use App\Services\AttendanceAccessService;
 use App\Services\AttendanceCaptureService;
+use App\Services\DocumentIdentityService;
 use App\Services\TeachingAttendanceService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 
 class AttendanceCaptureController extends Controller
@@ -234,14 +237,57 @@ class AttendanceCaptureController extends Controller
 
     public function studentToken(Request $request, Student $student): JsonResponse
     {
-        abort_unless(
-            $request->user()?->hasAnyRole(['Super Admin', 'super_admin', 'Admin', 'admin', 'Admin TU', 'Tata Usaha', 'tata_usaha', 'Kepala Sekolah', 'kepala_sekolah', 'Waka Kesiswaan', 'Guru'])
-                || $request->user()?->hasPermissionTo('attendance_device.manage')
-                || $request->user()?->hasPermissionTo('kesiswaan.kartu_pelajar')
-                || $request->user()?->hasPermissionTo('kesiswaan.siswa')
-                || $request->user()?->hasPermissionTo('kehadiran.siswa.absensi_digital'),
-            403
+        $user = $request->user();
+
+        $allowedRoles = [
+            'Super Admin', 'super_admin',
+            'Admin', 'admin',
+            'Kepala Sekolah', 'kepala_sekolah',
+            'Tata Usaha', 'tata_usaha', 'Admin TU',
+            'Wakil Kesiswaan', 'Waka Kesiswaan',
+            'Operator',
+            'Wali Kelas',
+            'Guru', 'Guru Mata Pelajaran', 'Guru PAI', 'Guru BK', 'Guru Tahfizh',
+            'Musyrif', 'Musyrifah',
+        ];
+
+        $allowedPermissions = [
+            'attendance_device.manage',
+            'kehadiran.siswa.absensi_digital',
+            'lesson_attendance.qr_scan',
+            'worship_attendance.scan',
+            'student.update',
+        ];
+
+        $isAuthorized = $user && (
+            $user->is_superadmin
+            || $user->hasAnyRole($allowedRoles)
+            || $user->hasAnyPermission($allowedPermissions)
         );
+
+        abort_unless($isAuthorized, 403, 'Anda tidak memiliki izin mengakses QR token siswa.');
+
+        // Validasi isolasi unit: role non-global hanya boleh mengakses siswa pada unit kewenangannya
+        $identityService = app(DocumentIdentityService::class);
+        if (! $identityService->canAccessAllUnits($user)) {
+            $userUnitId = ! empty($user->unit_id) ? (string) $user->unit_id : null;
+            if (! $userUnitId && Schema::hasTable('employees')) {
+                $empUnitId = DB::table('employees')->where('user_id', $user->id)->value('unit_id');
+                $userUnitId = ! empty($empUnitId) ? (string) $empUnitId : null;
+            }
+
+            $studentUnitId = ! empty($student->unit_id) ? (string) $student->unit_id : null;
+            if (! $studentUnitId) {
+                $student->loadMissing('kelas:id,unit_pendidikan_id');
+                $studentUnitId = ! empty($student->kelas?->unit_pendidikan_id)
+                    ? (string) $student->kelas->unit_pendidikan_id
+                    : null;
+            }
+
+            if (! $userUnitId || ! $studentUnitId || $userUnitId !== $studentUnitId) {
+                abort(403, 'Anda tidak memiliki izin mengakses QR token siswa di luar unit pendidikan Anda.');
+            }
+        }
 
         return response()->json(['success' => true, 'data' => ['student_id' => $student->id, 'qr_token' => $this->capture->studentQrToken($student)]]);
     }
