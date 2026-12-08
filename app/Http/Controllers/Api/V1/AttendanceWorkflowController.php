@@ -604,11 +604,26 @@ class AttendanceWorkflowController extends Controller
 
     public function homeroomPermissions(Request $request): JsonResponse
     {
-        $this->permit($request, ['homeroom_attendance.view', 'homeroom_attendance.verify_permission'], ['Wali Kelas', 'Super Admin', 'super_admin', 'Tata Usaha', 'tata_usaha', 'Admin', 'admin', 'Kepala Sekolah', 'kepala_sekolah']);
-        $isGlobal = $request->user()->hasAnyRole(['Super Admin', 'super_admin', 'Tata Usaha', 'tata_usaha', 'Admin', 'admin', 'Kepala Sekolah', 'kepala_sekolah']);
-        $studentIds = $isGlobal ? null : $this->access->homeroomStudentIds($request->user());
+        $this->permit(
+            $request,
+            ['homeroom_attendance.view', 'homeroom_attendance.verify_permission', 'teacher.attendance.view', 'teacher.attendance.create', 'attendance.view', 'attendance_permission.review'],
+            ['Guru', 'guru', 'Guru Mata Pelajaran', 'Wali Kelas', 'Super Admin', 'super_admin', 'Tata Usaha', 'tata_usaha', 'Admin', 'admin', 'Kepala Sekolah', 'kepala_sekolah']
+        );
+        $user = $request->user();
+        $isGlobal = $user->hasAnyRole(['Super Admin', 'super_admin', 'Admin', 'admin']);
+        $studentIds = null;
+        if (! $isGlobal) {
+            if ($user->hasAnyRole(['Tata Usaha', 'tata_usaha', 'Kepala Sekolah', 'kepala_sekolah'])) {
+                $studentIds = $this->accessScopeService->accessibleStudents($user)->pluck('id');
+            } else {
+                $studentIds = $this->access->homeroomStudentIds($user);
+                if ($user->hasAnyRole(['Guru', 'guru', 'Guru Mata Pelajaran'])) {
+                    $studentIds = $studentIds->merge($this->accessScopeService->accessibleStudents($user)->pluck('id'))->unique();
+                }
+            }
+        }
 
-        return response()->json(['success' => true, 'data' => StudentAttendancePermission::with('student')
+        return response()->json(['success' => true, 'data' => StudentAttendancePermission::with(['student.kelas', 'student.schoolClass'])
             ->when(! $isGlobal, fn ($q) => $q->whereIn('student_id', $studentIds))
             ->when($request->filled('status'), fn ($q) => $q->where('status', $request->string('status')))
             ->latest()->paginate($request->integer('per_page', 15))]);
@@ -671,12 +686,20 @@ class AttendanceWorkflowController extends Controller
             ['homeroom_attendance.verify_permission', 'teacher.attendance.create', 'teacher.attendance.view', 'lesson_attendance.create'],
             ['Guru', 'guru', 'Guru Mata Pelajaran', 'Wali Kelas', 'Super Admin', 'super_admin', 'Tata Usaha', 'tata_usaha', 'Admin', 'admin', 'Kepala Sekolah', 'kepala_sekolah']
         );
-        $isGlobal = $request->user()->hasAnyRole(['Super Admin', 'super_admin', 'Tata Usaha', 'tata_usaha', 'Admin', 'admin', 'Kepala Sekolah', 'kepala_sekolah']);
-        $accessibleStudentIds = $isGlobal ? collect() : $this->access->homeroomStudentIds($request->user());
-        if (! $isGlobal && $request->user()->hasAnyRole(['Guru', 'guru', 'Guru Mata Pelajaran'])) {
-            $accessibleStudentIds = $accessibleStudentIds->merge($this->accessScopeService->accessibleStudents($request->user())->pluck('id'));
+        $user = $request->user();
+        $isGlobal = $user->hasAnyRole(['Super Admin', 'super_admin', 'Admin', 'admin']);
+        $accessibleStudentIds = collect();
+        if (! $isGlobal) {
+            if ($user->hasAnyRole(['Tata Usaha', 'tata_usaha', 'Kepala Sekolah', 'kepala_sekolah'])) {
+                $accessibleStudentIds = $this->accessScopeService->accessibleStudents($user)->pluck('id');
+            } else {
+                $accessibleStudentIds = $this->access->homeroomStudentIds($user);
+                if ($user->hasAnyRole(['Guru', 'guru', 'Guru Mata Pelajaran'])) {
+                    $accessibleStudentIds = $accessibleStudentIds->merge($this->accessScopeService->accessibleStudents($user)->pluck('id'))->unique();
+                }
+            }
         }
-        abort_unless($isGlobal || $accessibleStudentIds->contains($permission->student_id), 403, 'Siswa berada di luar scope mengajar guru.');
+        abort_unless($isGlobal || $accessibleStudentIds->contains($permission->student_id), 403, 'Siswa berada di luar scope unit atau mengajar guru.');
         if ($request->has('action') && !$request->has('status')) {
             $act = strtolower($request->input('action'));
             if ($act === 'approve') $request->merge(['status' => 'approved']);

@@ -37,6 +37,24 @@ class Notification extends Model
         ];
     }
 
+    /**
+     * Kolom created_at/updated_at/read_at pada tabel partitioned `notifications`
+     * di PostgreSQL bertipe TIMESTAMPTZ. Sertakan offset timezone eksplisit saat
+     * menyimpan agar tidak ditafsirkan sebagai UTC (+7 jam ganda di klien).
+     */
+    public function fromDateTime($value)
+    {
+        if (empty($value)) {
+            return $value;
+        }
+
+        if (\Illuminate\Support\Facades\DB::getDriverName() === 'pgsql' && static::usesCanonicalSchema()) {
+            return $this->asDateTime($value)->format('Y-m-d H:i:sP');
+        }
+
+        return parent::fromDateTime($value);
+    }
+
     protected static bool $canonicalResolved = false;
 
     protected static bool $canonicalSchema = true;

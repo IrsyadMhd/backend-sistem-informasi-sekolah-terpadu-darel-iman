@@ -2015,28 +2015,43 @@ class TeacherPortalController extends Controller
                 $uts = $g['nilai_uts'] ?? null;
                 $uas = $g['nilai_uas'] ?? null;
                 $catatan = $g['catatan'] ?? $g['notes'] ?? null;
+                $incomingMetadata = isset($g['metadata']) && is_array($g['metadata']) ? $g['metadata'] : null;
+                $hasAnyValue = $tugas !== null
+                    || $kuis !== null
+                    || $uts !== null
+                    || $uas !== null
+                    || ($catatan !== null && trim((string) $catatan) !== '')
+                    || ($incomingMetadata !== null && count($incomingMetadata) > 0);
+
                 $calcAkhir = null;
                 if ($tugas !== null || $kuis !== null || $uts !== null || $uas !== null) {
                     $calcAkhir = round((($tugas ?? 0) * 0.2) + (($kuis ?? 0) * 0.2) + (($uts ?? 0) * 0.3) + (($uas ?? 0) * 0.3), 1);
                 }
 
-                // Cocokkan tepat pada kolom unique constraint uniq_student_grade_period
-                // serta sertakan baris soft-deleted agar tidak bentrok saat insert ulang.
-                $grade = StudentGrade::withTrashed()->firstOrNew([
+                $uniqueKey = [
                     'student_id' => $g['student_id'],
                     'subject_id' => $request->subject_id,
                     'academic_year_id' => $schedule->academic_year_id,
                     'semester_id' => $schedule->semester_id,
-                ]);
+                ];
+
+                // Cocokkan tepat pada kolom unique constraint uniq_student_grade_period
+                // serta sertakan baris soft-deleted agar tidak bentrok saat insert ulang.
+                $grade = StudentGrade::withTrashed()->where($uniqueKey)->lockForUpdate()->first();
+                if (! $grade) {
+                    if (! $hasAnyValue) {
+                        continue;
+                    }
+                    $grade = new StudentGrade($uniqueKey);
+                }
 
                 if ($grade->exists && $grade->trashed()) {
                     $grade->deleted_at = null;
                 }
 
                 $existingMetadata = is_array($grade->metadata) ? $grade->metadata : [];
-                $incomingMetadata = isset($g['metadata']) && is_array($g['metadata']) ? $g['metadata'] : null;
 
-                $grade->fill([
+                $payload = [
                     'kelas_id' => $schedule->kelas_id,
                     'class_id' => $schedule->class_id,
                     'score_assignment' => $tugas,
@@ -2048,9 +2063,27 @@ class TeacherPortalController extends Controller
                     'metadata' => $incomingMetadata !== null
                         ? array_merge($existingMetadata, $incomingMetadata)
                         : $grade->metadata,
-                ]);
+                ];
 
-                $grade->save();
+                $grade->fill($payload);
+
+                try {
+                    $grade->save();
+                } catch (\Illuminate\Database\QueryException $e) {
+                    // Tangani race-condition double-submit pada unique constraint (PostgreSQL 23505 / MySQL 23000) secara idempotent
+                    if (in_array((string) $e->getCode(), ['23505', '23000'], true)) {
+                        $existing = StudentGrade::withTrashed()->where($uniqueKey)->first();
+                        if ($existing) {
+                            if ($existing->trashed()) {
+                                $existing->deleted_at = null;
+                            }
+                            $existing->fill($payload);
+                            $existing->save();
+                            continue;
+                        }
+                    }
+                    throw $e;
+                }
             }
         });
 
