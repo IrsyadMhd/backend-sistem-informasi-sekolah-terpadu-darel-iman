@@ -301,8 +301,8 @@ class GateAttendanceService
 
     public function resolveStudent(array $data): ?Student
     {
-        // 1. Resolve via valid student_id (ignore dummy/client pseudo-ids starting with scan-)
-        if (! empty($data['student_id']) && ! str_starts_with((string) $data['student_id'], 'scan-')) {
+        // 1. Resolve via valid student_id (guard with Str::isUuid for PostgreSQL uuid column safety)
+        if (! empty($data['student_id']) && Str::isUuid((string) $data['student_id'])) {
             $student = Student::active()->find($data['student_id']);
             if ($student) {
                 return $student;
@@ -317,10 +317,10 @@ class GateAttendanceService
             if (str_starts_with($qrToken, '{') && str_ends_with($qrToken, '}')) {
                 try {
                     $json = json_decode($qrToken, true, flags: JSON_THROW_ON_ERROR);
-                    if (! empty($json['student_id']) && ($st = Student::active()->find($json['student_id']))) {
+                    if (! empty($json['student_id']) && Str::isUuid((string) $json['student_id']) && ($st = Student::active()->find($json['student_id']))) {
                         return $st;
                     }
-                    if (! empty($json['id']) && ($st = Student::active()->find($json['id']))) {
+                    if (! empty($json['id']) && Str::isUuid((string) $json['id']) && ($st = Student::active()->find($json['id']))) {
                         return $st;
                     }
                     if (! empty($json['nis']) && ($st = Student::active()->where('nis', $json['nis'])->first())) {
@@ -342,9 +342,11 @@ class GateAttendanceService
                         ->where(function ($query) use ($cardId) {
                             $query->where('nis', $cardId)
                                 ->orWhere('nisn', $cardId)
-                                ->orWhere('id', $cardId)
                                 ->orWhere('metadata->card_number', $cardId)
                                 ->orWhere('metadata->qr_code', $cardId);
+                            if (Str::isUuid($cardId)) {
+                                $query->orWhere('id', $cardId);
+                            }
                         })
                         ->first();
                     if ($found) {
@@ -372,14 +374,16 @@ class GateAttendanceService
                 }
             }
 
-            // 2d. Fallback raw identifier matching (NIS, NISN, ID, or custom card/QR metadata)
+            // 2d. Fallback raw identifier matching (NIS, NISN, UUID ID, or custom card/QR metadata)
             $found = Student::active()
                 ->where(function ($query) use ($qrToken) {
                     $query->where('nis', $qrToken)
                         ->orWhere('nisn', $qrToken)
-                        ->orWhere('id', $qrToken)
                         ->orWhere('metadata->card_number', $qrToken)
                         ->orWhere('metadata->qr_code', $qrToken);
+                    if (Str::isUuid($qrToken)) {
+                        $query->orWhere('id', $qrToken);
+                    }
                 })
                 ->first();
 
@@ -408,8 +412,10 @@ class GateAttendanceService
             return Student::active()->where(function ($query) use ($cardNum) {
                 $query->where('metadata->card_number', $cardNum)
                     ->orWhere('nis', $cardNum)
-                    ->orWhere('nisn', $cardNum)
-                    ->orWhere('id', $cardNum);
+                    ->orWhere('nisn', $cardNum);
+                if (Str::isUuid($cardNum)) {
+                    $query->orWhere('id', $cardNum);
+                }
             })
                 ->first();
         }
