@@ -984,7 +984,7 @@ class StudentWalletService
 
         [, $apiKey] = $this->sipdeiCredentials();
 
-        return app()->environment(['local', 'testing', 'simulation']) && empty($apiKey);
+        return app()->environment(['local', 'testing', 'simulation', 'staging']) && empty($apiKey);
     }
 
     private function isSipdeiConfigured(): bool
