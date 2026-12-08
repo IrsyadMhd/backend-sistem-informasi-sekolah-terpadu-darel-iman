@@ -19,6 +19,7 @@ use App\Models\LmsPresensi;
 use App\Models\LessonAttendanceSession;
 use App\Models\LmsUjian;
 use App\Models\LmsUjianSesi;
+use App\Models\MutabaahDailyDetail;
 use App\Models\MutabaahDailyHeader;
 use App\Models\MutabaahSupervisorAssignment;
 use App\Models\MutabaahTemplate;
@@ -54,6 +55,7 @@ use App\Models\TahfizhDailyLog;
 use App\Models\TahfizhExam;
 use App\Models\ClinicLog;
 use App\Models\DormitoryDeposit;
+use App\Services\CalendarOperationalResolverService;
 use App\Services\GateAttendanceService;
 use App\Services\LmsUjianService;
 use App\Services\StudentQrCredentialService;
@@ -360,49 +362,108 @@ class StudentParentPortalController extends Controller
         return false;
     }
 
-    private function resolveStudentTodayAttendanceStatus(Student $student, ?Carbon $today = null): array
+    private function parseTimeToMinutes(?string $time): ?int
     {
-        $today = $today ?: now();
-        $todayStr = $today->toDateString();
-        $isWeekend = $today->isWeekend();
+        if (! $time) {
+            return null;
+        }
+        $clean = trim($time);
+        if (preg_match('/^(\d{1,2}):(\d{2})/', $clean, $m)) {
+            return ((int) $m[1]) * 60 + (int) $m[2];
+        }
+        return null;
+    }
+
+    private function isStudentBoardingUnit(Student $student): bool
+    {
+        $progType = strtolower(trim((string) (
+            $student->educationUnit?->program_type ??
+            $student->kelas?->unitPendidikan?->program_type ??
+            ''
+        )));
+
+        if ($progType === 'boarding') {
+            return true;
+        }
+
+        $meta = is_array($student->metadata) ? $student->metadata : [];
+        if (! empty($meta['dormitory_id']) || ! empty($meta['dormitory'])) {
+            return true;
+        }
+
+        $unitName = strtolower((string) ($student->educationUnit?->name ?? $student->kelas?->unitPendidikan?->name ?? ''));
+        $kelasName = strtolower((string) ($student->kelas?->nama_kelas ?? ''));
+        foreach (['boarding', 'pesantren', 'pondok', 'mahad', "ma'had", 'kulliyatul', 'ponpes'] as $kw) {
+            if (str_contains($unitName, $kw)) {
+                return true;
+            }
+        }
+        if (str_contains($kelasName, 'asrama')) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Single source of truth untuk status presensi dinamis siswa/santri hari ini.
+     * Memperhitungkan:
+     * 1. Presensi gerbang/harian (attendances, termasuk check_out_time)
+     * 2. Perizinan sakit/izin disetujui (student_attendance_permissions)
+     * 3. Perpulangan / izin pulang asrama aktif (DormitoryPermit via CalendarOperationalResolverService)
+     * 4. Presensi KBM/mapel (lms_presensis)
+     * 5. Setoran Tahfizh hari ini (tahfizh_daily_logs)
+     * 6. Mutabaah sekolah/asrama oleh guru/musyrif (mutabaah_daily_details)
+     * 7. Presensi ibadah/sholat hadir (worship_attendance_details)
+     * 8. Kalender operasional (Libur Nasional/Semester/Ramadhan, Kegiatan Luar/Non-KBM, Akhir Pekan)
+     * 9. Fase waktu harian (Di Rumah sebelum jam masuk, Sudah Pulang setelah pulang, Di Asrama untuk Boarding)
+     */
+    private function buildDynamicStudentAttendanceStatus(
+        Student $student,
+        Carbon $today,
+        array $calendarCtx,
+        ?Attendance $att,
+        ?StudentAttendancePermission $permission,
+        ?LmsPresensi $lms,
+        ?TahfizhDailyLog $tahfizhLog,
+        bool $hasSchoolMutabaah,
+        bool $hasWorshipHadir,
+        ?PengumumanSekolah $schoolHoliday,
+        array $scheduleWindow,
+        bool $isBoarding
+    ): array {
+        $nowWib = $today->copy()->timezone('Asia/Jakarta');
+        $nowMinutes = ($nowWib->hour * 60) + $nowWib->minute;
+
+        $startMinutes = $scheduleWindow['start_minutes'] ?? (7 * 60);       // Default 07:00 WIB
+        $endMinutes = $scheduleWindow['end_minutes'] ?? (15 * 60 + 30);     // Default 15:30 WIB
+        $beforeSchoolCutoff = max(0, $startMinutes - 15);                   // Sebelum jam masuk - 15 menit
+        $afterSchoolCutoff = $endMinutes + 30;                              // Jam pulang + 30 menit toleransi
+        $isAfterSchoolHours = $nowMinutes >= $afterSchoolCutoff;
+        $isBeforeSchoolHours = $nowMinutes < $beforeSchoolCutoff;
+
+        $isCalendarHoliday = (bool) ($calendarCtx['is_holiday'] ?? false)
+            && (($calendarCtx['source_type'] ?? '') !== 'dormitory_permit');
+        $isDormitoryLeave = ($calendarCtx['source_type'] ?? '') === 'dormitory_permit';
+        $isSchoolEventNonKbm = (bool) ($calendarCtx['is_school_operational_day'] ?? false)
+            && ! (bool) ($calendarCtx['is_instructional_day'] ?? true)
+            && in_array($calendarCtx['source_type'] ?? '', ['unit_event', 'foundation_event', 'period'], true);
 
         // 1. Cek Record Presensi Gerbang / Harian (tabel attendances)
-        $att = Attendance::query()
-            ->where('student_id', $student->id)
-            ->whereDate('attendance_date', $todayStr)
-            ->first();
-
         if ($att) {
             $rawStatus = strtoupper(trim((string) $att->status));
             $checkIn = $att->check_in_time ? Carbon::parse($att->check_in_time)->format('H:i') : null;
-            if (in_array($rawStatus, ['HADIR', 'PRESENT'])) {
-                return [
-                    'status' => 'hadir',
-                    'status_label' => 'Hadir',
-                    'label' => 'Hadir',
-                    'color' => '#10B981',
-                    'time' => $checkIn,
-                    'is_holiday' => false,
-                ];
-            }
-            if (in_array($rawStatus, ['TERLAMBAT', 'LATE'])) {
-                return [
-                    'status' => 'terlambat',
-                    'status_label' => 'Terlambat',
-                    'label' => 'Terlambat',
-                    'color' => '#F59E0B',
-                    'time' => $checkIn,
-                    'is_holiday' => false,
-                ];
-            }
+            $checkOut = $att->check_out_time ? Carbon::parse($att->check_out_time)->format('H:i') : null;
+
             if (in_array($rawStatus, ['SAKIT', 'SICK'])) {
                 return [
                     'status' => 'sakit',
                     'status_label' => 'Sakit',
                     'label' => 'Sakit',
-                    'color' => '#38BDF8',
+                    'color' => '#0284C7',
                     'time' => null,
                     'is_holiday' => false,
+                    'phase' => 'excused',
                 ];
             }
             if (in_array($rawStatus, ['IZIN', 'PERMIT'])) {
@@ -410,9 +471,10 @@ class StudentParentPortalController extends Controller
                     'status' => 'izin',
                     'status_label' => 'Izin',
                     'label' => 'Izin',
-                    'color' => '#60A5FA',
+                    'color' => '#2563EB',
                     'time' => null,
                     'is_holiday' => false,
+                    'phase' => 'excused',
                 ];
             }
             if (in_array($rawStatus, ['ALPHA', 'ALPA', 'ABSENT'])) {
@@ -423,18 +485,49 @@ class StudentParentPortalController extends Controller
                     'color' => '#EF4444',
                     'time' => null,
                     'is_holiday' => false,
+                    'phase' => 'absent',
+                ];
+            }
+            if (in_array($rawStatus, ['HADIR', 'PRESENT', 'TERLAMBAT', 'LATE'])) {
+                if (! $isBoarding && ($checkOut !== null || $isAfterSchoolHours)) {
+                    return [
+                        'status' => 'sudah_pulang',
+                        'status_label' => 'Sudah Pulang',
+                        'label' => 'Sudah Pulang',
+                        'color' => '#0EA5E9',
+                        'time' => $checkOut ?? $checkIn,
+                        'check_in_time' => $checkIn,
+                        'check_out_time' => $checkOut,
+                        'is_holiday' => false,
+                        'phase' => 'after_school',
+                    ];
+                }
+                if (in_array($rawStatus, ['TERLAMBAT', 'LATE'])) {
+                    return [
+                        'status' => 'terlambat',
+                        'status_label' => 'Terlambat',
+                        'label' => 'Terlambat',
+                        'color' => '#F59E0B',
+                        'time' => $checkIn,
+                        'check_in_time' => $checkIn,
+                        'is_holiday' => false,
+                        'phase' => 'in_school',
+                    ];
+                }
+                return [
+                    'status' => 'hadir',
+                    'status_label' => 'Hadir',
+                    'label' => 'Hadir',
+                    'color' => '#10B981',
+                    'time' => $checkIn,
+                    'check_in_time' => $checkIn,
+                    'is_holiday' => false,
+                    'phase' => 'in_school',
                 ];
             }
         }
 
         // 2. Cek Perizinan Kehadiran Siswa yang Disetujui (StudentAttendancePermission)
-        $permission = StudentAttendancePermission::query()
-            ->where('student_id', $student->id)
-            ->where('start_date', '<=', $todayStr)
-            ->where('end_date', '>=', $todayStr)
-            ->whereIn('status', ['approved', 'disetujui'])
-            ->first();
-
         if ($permission) {
             $pType = strtolower((string) $permission->type);
             $isSick = str_contains($pType, 'sakit');
@@ -442,49 +535,40 @@ class StudentParentPortalController extends Controller
                 'status' => $isSick ? 'sakit' : 'izin',
                 'status_label' => $isSick ? 'Sakit' : 'Izin',
                 'label' => $isSick ? 'Sakit' : 'Izin',
-                'color' => $isSick ? '#38BDF8' : '#60A5FA',
+                'color' => $isSick ? '#0284C7' : '#2563EB',
                 'time' => null,
                 'is_holiday' => false,
+                'phase' => 'excused',
             ];
         }
 
-        // 3. Cek LMS Presensi (Mapel / Kelas)
-        $lms = LmsPresensi::query()
-            ->where('siswa_id', $student->id)
-            ->whereDate('tanggal', $todayStr)
-            ->first();
+        // 3. Khusus santri Boarding: Perpulangan / Izin Pulang Asrama aktif (DormitoryPermit)
+        if ($isDormitoryLeave) {
+            return [
+                'status' => 'izin_pulang',
+                'status_label' => 'Izin Pulang',
+                'label' => 'Izin Pulang',
+                'color' => '#2563EB',
+                'time' => null,
+                'is_holiday' => false,
+                'phase' => 'home_leave',
+                'context_title' => $calendarCtx['source_title'] ?? 'Izin Pulang Asrama',
+            ];
+        }
 
+        // 4. Cek LMS Presensi (Mapel / Kelas)
         if ($lms) {
             $lmsStatus = strtolower(trim((string) ($lms->status ?? $lms->status_hadir ?? '')));
             $time = $lms->waktu_presensi ? Carbon::parse($lms->waktu_presensi)->format('H:i') : null;
-            if (in_array($lmsStatus, ['h', 'hadir', 'present'])) {
-                return [
-                    'status' => 'hadir',
-                    'status_label' => 'Hadir',
-                    'label' => 'Hadir',
-                    'color' => '#10B981',
-                    'time' => $time,
-                    'is_holiday' => false,
-                ];
-            }
-            if (in_array($lmsStatus, ['t', 'terlambat', 'late'])) {
-                return [
-                    'status' => 'terlambat',
-                    'status_label' => 'Terlambat',
-                    'label' => 'Terlambat',
-                    'color' => '#F59E0B',
-                    'time' => $time,
-                    'is_holiday' => false,
-                ];
-            }
             if (in_array($lmsStatus, ['s', 'sakit'])) {
                 return [
                     'status' => 'sakit',
                     'status_label' => 'Sakit',
                     'label' => 'Sakit',
-                    'color' => '#38BDF8',
+                    'color' => '#0284C7',
                     'time' => null,
                     'is_holiday' => false,
+                    'phase' => 'excused',
                 ];
             }
             if (in_array($lmsStatus, ['i', 'izin'])) {
@@ -492,9 +576,10 @@ class StudentParentPortalController extends Controller
                     'status' => 'izin',
                     'status_label' => 'Izin',
                     'label' => 'Izin',
-                    'color' => '#60A5FA',
+                    'color' => '#2563EB',
                     'time' => null,
                     'is_holiday' => false,
+                    'phase' => 'excused',
                 ];
             }
             if (in_array($lmsStatus, ['a', 'alpa', 'alpha'])) {
@@ -505,11 +590,298 @@ class StudentParentPortalController extends Controller
                     'color' => '#EF4444',
                     'time' => null,
                     'is_holiday' => false,
+                    'phase' => 'absent',
+                ];
+            }
+            if (in_array($lmsStatus, ['h', 'hadir', 'present', 't', 'terlambat', 'late'])) {
+                if (! $isBoarding && $isAfterSchoolHours) {
+                    return [
+                        'status' => 'sudah_pulang',
+                        'status_label' => 'Sudah Pulang',
+                        'label' => 'Sudah Pulang',
+                        'color' => '#0EA5E9',
+                        'time' => $time,
+                        'is_holiday' => false,
+                        'phase' => 'after_school',
+                    ];
+                }
+                if (in_array($lmsStatus, ['t', 'terlambat', 'late'])) {
+                    return [
+                        'status' => 'terlambat',
+                        'status_label' => 'Terlambat',
+                        'label' => 'Terlambat',
+                        'color' => '#F59E0B',
+                        'time' => $time,
+                        'is_holiday' => false,
+                        'phase' => 'in_school',
+                    ];
+                }
+                return [
+                    'status' => 'hadir',
+                    'status_label' => 'Hadir',
+                    'label' => 'Hadir',
+                    'color' => '#10B981',
+                    'time' => $time,
+                    'is_holiday' => false,
+                    'phase' => 'in_school',
                 ];
             }
         }
 
-        // 4. Cek Hari Libur Sekolah di PengumumanSekolah (Kalender Akademik)
+        // 5. Fallback Aktivitas Tatap Muka: Setoran Tahfizh hari ini oleh guru
+        if ($tahfizhLog) {
+            $tahfizhTime = $tahfizhLog->created_at
+                ? Carbon::parse($tahfizhLog->created_at)->timezone('Asia/Jakarta')->format('H:i')
+                : null;
+            if (! $isBoarding && $isAfterSchoolHours) {
+                return [
+                    'status' => 'sudah_pulang',
+                    'status_label' => 'Sudah Pulang',
+                    'label' => 'Sudah Pulang',
+                    'color' => '#0EA5E9',
+                    'time' => $tahfizhTime,
+                    'is_holiday' => false,
+                    'phase' => 'after_school',
+                    'source' => 'tahfizh',
+                ];
+            }
+            return [
+                'status' => 'hadir',
+                'status_label' => 'Hadir',
+                'label' => 'Hadir',
+                'color' => '#10B981',
+                'time' => $tahfizhTime,
+                'is_holiday' => false,
+                'phase' => 'in_school',
+                'source' => 'tahfizh',
+            ];
+        }
+
+        // 6. Fallback Aktivitas Sekolah/Asrama: Mutabaah yang dinilai guru/musyrif di sekolah/asrama
+        if ($hasSchoolMutabaah) {
+            if (! $isBoarding && $isAfterSchoolHours) {
+                return [
+                    'status' => 'sudah_pulang',
+                    'status_label' => 'Sudah Pulang',
+                    'label' => 'Sudah Pulang',
+                    'color' => '#0EA5E9',
+                    'time' => null,
+                    'is_holiday' => false,
+                    'phase' => 'after_school',
+                    'source' => 'mutabaah',
+                ];
+            }
+            if ($isBoarding && (! (bool) ($calendarCtx['is_instructional_day'] ?? true) || $isBeforeSchoolHours || $isAfterSchoolHours)) {
+                return [
+                    'status' => 'di_asrama',
+                    'status_label' => 'Di Asrama',
+                    'label' => 'Di Asrama',
+                    'color' => '#0D9488',
+                    'time' => null,
+                    'is_holiday' => false,
+                    'phase' => 'at_dorm',
+                    'source' => 'mutabaah',
+                ];
+            }
+            return [
+                'status' => 'hadir',
+                'status_label' => 'Hadir',
+                'label' => 'Hadir',
+                'color' => '#10B981',
+                'time' => null,
+                'is_holiday' => false,
+                'phase' => 'in_school',
+                'source' => 'mutabaah',
+            ];
+        }
+
+        // 7. Fallback Presensi Ibadah / Sholat Berjamaah (hadir)
+        if ($hasWorshipHadir) {
+            if ($isBoarding) {
+                return [
+                    'status' => 'di_asrama',
+                    'status_label' => 'Di Asrama',
+                    'label' => 'Di Asrama',
+                    'color' => '#0D9488',
+                    'time' => null,
+                    'is_holiday' => false,
+                    'phase' => 'at_dorm',
+                    'source' => 'worship',
+                ];
+            }
+            if ($isAfterSchoolHours) {
+                return [
+                    'status' => 'sudah_pulang',
+                    'status_label' => 'Sudah Pulang',
+                    'label' => 'Sudah Pulang',
+                    'color' => '#0EA5E9',
+                    'time' => null,
+                    'is_holiday' => false,
+                    'phase' => 'after_school',
+                    'source' => 'worship',
+                ];
+            }
+            return [
+                'status' => 'hadir',
+                'status_label' => 'Hadir',
+                'label' => 'Hadir',
+                'color' => '#10B981',
+                'time' => null,
+                'is_holiday' => false,
+                'phase' => 'in_school',
+                'source' => 'worship',
+            ];
+        }
+
+        // 8. Hari Libur (Kalender Akademik / Ramadhan / Pengumuman Libur / Akhir Pekan non-boarding)
+        if ($isCalendarHoliday || $schoolHoliday) {
+            $rawTitle = (string) ($schoolHoliday?->judul_pengumuman ?? $calendarCtx['source_title'] ?? 'Libur');
+            $lowerTitle = strtolower($rawTitle);
+            if (str_contains($lowerTitle, 'ramad')) {
+                $holidayLabel = 'Libur Ramadhan';
+            } elseif (str_contains($lowerTitle, 'semester')) {
+                $holidayLabel = 'Libur Semester';
+            } elseif (($calendarCtx['source_type'] ?? '') === 'weekend' && ! $schoolHoliday) {
+                $holidayLabel = 'Libur';
+            } else {
+                $holidayLabel = 'Libur Sekolah';
+            }
+
+            return [
+                'status' => 'libur',
+                'status_label' => $holidayLabel,
+                'label' => $holidayLabel,
+                'holiday_title' => $rawTitle,
+                'color' => '#D97706',
+                'time' => null,
+                'is_holiday' => true,
+                'phase' => 'holiday',
+            ];
+        }
+
+        // 9. Kegiatan Sekolah di Luar / Non-KBM (Outing, Rihlah, Lomba, Pesantren Kilat non-KBM)
+        if ($isSchoolEventNonKbm) {
+            return [
+                'status' => 'kegiatan_sekolah',
+                'status_label' => 'Kegiatan Sekolah',
+                'label' => 'Kegiatan Sekolah',
+                'context_title' => $calendarCtx['source_title'] ?? 'Kegiatan Sekolah',
+                'color' => '#6366F1',
+                'time' => null,
+                'is_holiday' => false,
+                'phase' => 'school_event',
+            ];
+        }
+
+        // 10. Boarding di luar jam KBM atau hari non-KBM (akhir pekan asrama)
+        if ($isBoarding) {
+            if (! (bool) ($calendarCtx['is_instructional_day'] ?? true) || $isBeforeSchoolHours || $isAfterSchoolHours) {
+                return [
+                    'status' => 'di_asrama',
+                    'status_label' => 'Di Asrama',
+                    'label' => 'Di Asrama',
+                    'color' => '#0D9488',
+                    'time' => null,
+                    'is_holiday' => false,
+                    'phase' => 'at_dorm',
+                ];
+            }
+
+            return [
+                'status' => 'belum_presensi',
+                'status_label' => 'Belum Presensi',
+                'label' => 'Belum Presensi',
+                'color' => '#94A3B8',
+                'time' => null,
+                'is_holiday' => false,
+                'phase' => 'in_school',
+            ];
+        }
+
+        // 11. Fullday sebelum jam masuk sekolah (pagi sebelum berangkat)
+        if ($isBeforeSchoolHours) {
+            return [
+                'status' => 'di_rumah',
+                'status_label' => 'Di Rumah',
+                'label' => 'Di Rumah',
+                'color' => '#64748B',
+                'time' => null,
+                'is_holiday' => false,
+                'phase' => 'before_school',
+            ];
+        }
+
+        // 12. Hari sekolah aktif biasa tetapi belum ada data presensi hari ini
+        return [
+            'status' => 'belum_presensi',
+            'status_label' => 'Belum Presensi',
+            'label' => 'Belum Presensi',
+            'color' => '#94A3B8',
+            'time' => null,
+            'is_holiday' => false,
+            'phase' => 'in_school',
+        ];
+    }
+
+    private function resolveStudentTodayAttendanceStatus(Student $student, ?Carbon $today = null): array
+    {
+        $today = ($today ?: now())->copy()->timezone('Asia/Jakarta');
+        $todayStr = $today->toDateString();
+        $isBoarding = $this->isStudentBoardingUnit($student);
+
+        $unit = $student->educationUnit ?? $student->kelas?->unitPendidikan;
+        $calendarCtx = app(CalendarOperationalResolverService::class)->resolveForUnitAndDate(
+            $today,
+            $unit,
+            $isBoarding ? 'boarding' : 'fullday',
+            $student
+        );
+
+        $att = Attendance::query()
+            ->where('student_id', $student->id)
+            ->whereDate('attendance_date', $todayStr)
+            ->first();
+
+        $permission = StudentAttendancePermission::query()
+            ->where('student_id', $student->id)
+            ->where('start_date', '<=', $todayStr)
+            ->where('end_date', '>=', $todayStr)
+            ->whereIn('status', ['approved', 'disetujui'])
+            ->first();
+
+        $lms = LmsPresensi::query()
+            ->where('siswa_id', $student->id)
+            ->whereDate('tanggal', $todayStr)
+            ->first();
+
+        $tahfizhLog = TahfizhDailyLog::query()
+            ->where('student_id', $student->id)
+            ->whereDate('record_date', $todayStr)
+            ->whereNotNull('teacher_id')
+            ->latest('created_at')
+            ->first();
+
+        $hasSchoolMutabaah = MutabaahDailyDetail::query()
+            ->join('mutabaah_daily_headers as h', 'h.id', '=', 'mutabaah_daily_details.daily_header_id')
+            ->where('h.student_id', $student->id)
+            ->whereDate('h.activity_date', $todayStr)
+            ->whereNull('h.deleted_at')
+            ->whereIn('mutabaah_daily_details.input_source', ['teacher', 'musyrif'])
+            ->whereIn('mutabaah_daily_details.input_location', ['school', 'boarding'])
+            ->whereNotNull('mutabaah_daily_details.input_by')
+            ->where(function ($q) {
+                $q->whereNull('mutabaah_daily_details.status_value')
+                    ->orWhere('mutabaah_daily_details.status_value', '!=', 'na');
+            })
+            ->exists();
+
+        $hasWorshipHadir = WorshipAttendanceDetail::query()
+            ->join('worship_attendance_sessions as s', 's.id', '=', 'worship_attendance_details.session_id')
+            ->where('worship_attendance_details.student_id', $student->id)
+            ->whereDate('s.session_date', $todayStr)
+            ->whereIn(DB::raw('LOWER(worship_attendance_details.attendance_status)'), ['hadir', 'present', 'h'])
+            ->exists();
+
         $schoolHoliday = PengumumanSekolah::query()
             ->where('status_aktif', true)
             ->where('mulai_tampil', '<=', $todayStr)
@@ -522,40 +894,40 @@ class StudentParentPortalController extends Controller
             })
             ->first();
 
-        if ($schoolHoliday) {
-            $holidayLabel = str_contains(strtolower($schoolHoliday->judul_pengumuman), 'semester') ? 'Libur Semester' : 'Libur Sekolah';
-            return [
-                'status' => 'libur',
-                'status_label' => $holidayLabel,
-                'label' => $holidayLabel,
-                'holiday_title' => $schoolHoliday->judul_pengumuman,
-                'color' => '#F59E0B',
-                'time' => null,
-                'is_holiday' => true,
-            ];
+        $classIds = array_values(array_unique(array_filter([$student->kelas_id, $student->class_id])));
+        $scheduleWindow = ['start_minutes' => null, 'end_minutes' => null, 'has_schedule' => false];
+        if (! empty($classIds)) {
+            $schedules = ClassSchedule::query()
+                ->where(fn ($q) => $q->whereIn('kelas_id', $classIds)->orWhereIn('class_id', $classIds))
+                ->where('day_of_week', $today->dayOfWeekIso)
+                ->where('is_active', true)
+                ->get(['time_start', 'time_end']);
+
+            if ($schedules->isNotEmpty()) {
+                $starts = $schedules->map(fn ($s) => $this->parseTimeToMinutes($s->time_start))->filter(fn ($v) => $v !== null);
+                $ends = $schedules->map(fn ($s) => $this->parseTimeToMinutes($s->time_end))->filter(fn ($v) => $v !== null);
+                $scheduleWindow = [
+                    'start_minutes' => $starts->isNotEmpty() ? $starts->min() : null,
+                    'end_minutes' => $ends->isNotEmpty() ? $ends->max() : null,
+                    'has_schedule' => true,
+                ];
+            }
         }
 
-        // 5. Cek Akhir Pekan (Sabtu / Minggu) — hanya libur jika bukan Boarding & tidak ada jadwal aktif hari ini
-        if ($isWeekend && ! $this->isStudentBoardingOrScheduledOnDate($student, $today)) {
-            return [
-                'status' => 'libur',
-                'status_label' => 'Libur Akhir Pekan',
-                'label' => 'Libur',
-                'color' => '#F59E0B',
-                'time' => null,
-                'is_holiday' => true,
-            ];
-        }
-
-        // 6. Hari sekolah aktif biasa tetapi belum ada data presensi hari ini
-        return [
-            'status' => 'belum_presensi',
-            'status_label' => 'Belum Presensi',
-            'label' => 'Belum Presensi',
-            'color' => '#94A3B8',
-            'time' => null,
-            'is_holiday' => false,
-        ];
+        return $this->buildDynamicStudentAttendanceStatus(
+            $student,
+            $today,
+            $calendarCtx,
+            $att,
+            $permission,
+            $lms,
+            $tahfizhLog,
+            $hasSchoolMutabaah,
+            $hasWorshipHadir,
+            $schoolHoliday,
+            $scheduleWindow,
+            $isBoarding
+        );
     }
 
     public function children(Request $request): JsonResponse
@@ -570,10 +942,10 @@ class StudentParentPortalController extends Controller
                 if ($students->isEmpty()) return $students;
 
                 $childIds = $students->pluck('id')->filter()->all();
-                $todayStr = now()->toDateString();
-                $isWeekend = now()->isWeekend();
+                $todayWib = now('Asia/Jakarta');
+                $todayStr = $todayWib->toDateString();
 
-                // 1. Single query untuk libur sekolah
+                // 1. Single query untuk libur sekolah (legacy PengumumanSekolah fallback)
                 $schoolHoliday = PengumumanSekolah::query()
                     ->where('status_aktif', true)
                     ->where('mulai_tampil', '<=', $todayStr)
@@ -609,6 +981,52 @@ class StudentParentPortalController extends Controller
                     ->get()
                     ->keyBy('siswa_id');
 
+                // 4b. Batch setoran Tahfizh hari ini oleh guru
+                $tahfizhLogs = ! empty($childIds)
+                    ? TahfizhDailyLog::query()
+                        ->whereIn('student_id', $childIds)
+                        ->whereDate('record_date', $todayStr)
+                        ->whereNotNull('teacher_id')
+                        ->orderByDesc('created_at')
+                        ->get()
+                        ->keyBy('student_id')
+                    : collect();
+
+                // 4c. Batch Mutabaah sekolah/asrama hari ini oleh guru/musyrif (abaikan input orang tua/rumah & system)
+                $schoolMutabaahStudentIds = ! empty($childIds)
+                    ? MutabaahDailyDetail::query()
+                        ->join('mutabaah_daily_headers as h', 'h.id', '=', 'mutabaah_daily_details.daily_header_id')
+                        ->whereIn('h.student_id', $childIds)
+                        ->whereDate('h.activity_date', $todayStr)
+                        ->whereNull('h.deleted_at')
+                        ->whereIn('mutabaah_daily_details.input_source', ['teacher', 'musyrif'])
+                        ->whereIn('mutabaah_daily_details.input_location', ['school', 'boarding'])
+                        ->whereNotNull('mutabaah_daily_details.input_by')
+                        ->where(function ($q) {
+                            $q->whereNull('mutabaah_daily_details.status_value')
+                                ->orWhere('mutabaah_daily_details.status_value', '!=', 'na');
+                        })
+                        ->distinct()
+                        ->pluck('h.student_id')
+                        ->map(fn ($id) => (string) $id)
+                        ->flip()
+                        ->all()
+                    : [];
+
+                // 4d. Batch Presensi Ibadah/Sholat hari ini berstatus hadir
+                $worshipHadirStudentIds = ! empty($childIds)
+                    ? WorshipAttendanceDetail::query()
+                        ->join('worship_attendance_sessions as s', 's.id', '=', 'worship_attendance_details.session_id')
+                        ->whereIn('worship_attendance_details.student_id', $childIds)
+                        ->whereDate('s.session_date', $todayStr)
+                        ->whereIn(DB::raw('LOWER(worship_attendance_details.attendance_status)'), ['hadir', 'present', 'h'])
+                        ->distinct()
+                        ->pluck('worship_attendance_details.student_id')
+                        ->map(fn ($id) => (string) $id)
+                        ->flip()
+                        ->all()
+                    : [];
+
                 // 5. Batch pending penugasan
                 $classIds = $students->map(fn ($c) => array_values(array_unique(array_filter([$c->kelas_id, $c->class_id]))))->flatten()->unique()->filter()->values();
                 $activeAssignments = $classIds->isNotEmpty()
@@ -630,19 +1048,35 @@ class StudentParentPortalController extends Controller
                 // 6. Batch notifikasi unread user (cukup 1x query, filter di memori)
                 $unreadNotifs = \App\Models\Notification::byUser($user->id)->unread()->get();
 
-                // 7. Batch cek kelas yang memiliki jadwal aktif hari ini (untuk membedakan akhir pekan aktif vs libur)
+                // 7. Batch jadwal aktif hari ini (start/end time per kelas untuk fase dinamis Di Rumah / KBM / Sudah Pulang)
                 $allClassIds = $students->flatMap(fn ($s) => [$s->kelas_id, $s->class_id])->filter()->unique()->values();
-                $todayDayIso = now()->dayOfWeekIso;
-                $scheduledClassMap = $allClassIds->isNotEmpty()
-                    ? \App\Models\ClassSchedule::query()
+                $todayDayIso = $todayWib->dayOfWeekIso;
+                $classScheduleWindows = [];
+                if ($allClassIds->isNotEmpty()) {
+                    $todaySchedules = ClassSchedule::query()
                         ->where(fn ($q) => $q->whereIn('kelas_id', $allClassIds)->orWhereIn('class_id', $allClassIds))
                         ->where('day_of_week', $todayDayIso)
-                        ->get(['kelas_id', 'class_id'])
-                        ->flatMap(fn ($sch) => array_filter([$sch->kelas_id, $sch->class_id]))
-                        ->map(fn ($id) => (string) $id)
-                        ->flip()
-                        ->all()
-                    : [];
+                        ->where('is_active', true)
+                        ->get(['kelas_id', 'class_id', 'time_start', 'time_end']);
+
+                    foreach ($todaySchedules as $sch) {
+                        $sMin = $this->parseTimeToMinutes($sch->time_start);
+                        $eMin = $this->parseTimeToMinutes($sch->time_end);
+                        foreach (array_filter([$sch->kelas_id, $sch->class_id]) as $cid) {
+                            $k = (string) $cid;
+                            if (! isset($classScheduleWindows[$k])) {
+                                $classScheduleWindows[$k] = ['start_minutes' => $sMin, 'end_minutes' => $eMin, 'has_schedule' => true];
+                            } else {
+                                if ($sMin !== null && ($classScheduleWindows[$k]['start_minutes'] === null || $sMin < $classScheduleWindows[$k]['start_minutes'])) {
+                                    $classScheduleWindows[$k]['start_minutes'] = $sMin;
+                                }
+                                if ($eMin !== null && ($classScheduleWindows[$k]['end_minutes'] === null || $eMin > $classScheduleWindows[$k]['end_minutes'])) {
+                                    $classScheduleWindows[$k]['end_minutes'] = $eMin;
+                                }
+                            }
+                        }
+                    }
+                }
 
                 $walletBalanceMap = $students->isNotEmpty()
                     ? \App\Models\StudentWallet::query()
@@ -651,7 +1085,25 @@ class StudentParentPortalController extends Controller
                         ->all()
                     : [];
 
-                return $students->map(function ($c) use ($user, $todayStr, $isWeekend, $schoolHoliday, $attendances, $permissions, $lmsPresensis, $activeAssignments, $submittedGrouped, $unreadNotifs, $scheduledClassMap, $walletBalanceMap) {
+                $calendarResolver = app(CalendarOperationalResolverService::class);
+
+                return $students->map(function ($c) use (
+                    $user,
+                    $todayWib,
+                    $schoolHoliday,
+                    $attendances,
+                    $permissions,
+                    $lmsPresensis,
+                    $tahfizhLogs,
+                    $schoolMutabaahStudentIds,
+                    $worshipHadirStudentIds,
+                    $activeAssignments,
+                    $submittedGrouped,
+                    $unreadNotifs,
+                    $classScheduleWindows,
+                    $walletBalanceMap,
+                    $calendarResolver
+                ) {
                     $cidStr = (string) $c->id;
 
                     // Notifikasi unread count di memori
@@ -669,85 +1121,45 @@ class StudentParentPortalController extends Controller
                     $doneAssignmentIds = ($submittedGrouped->get($c->id) ?? collect())->pluck('penugasan_id')->all();
                     $pendingAssignments = $relevantClassAssignments->reject(fn ($a) => in_array($a->id, $doneAssignmentIds))->count();
 
-                    // Resolusi status presensi hari ini
-                    $todayAtt = null;
-                    $att = $attendances->get($c->id);
-                    if ($att) {
-                        $rawStatus = strtoupper(trim((string) $att->status));
-                        $checkIn = $att->check_in_time ? Carbon::parse($att->check_in_time)->format('H:i') : null;
-                        if (in_array($rawStatus, ['HADIR', 'PRESENT'])) {
-                            $todayAtt = ['status' => 'hadir', 'status_label' => 'Hadir', 'label' => 'Hadir', 'color' => '#10B981', 'time' => $checkIn, 'is_holiday' => false];
-                        } elseif (in_array($rawStatus, ['TERLAMBAT', 'LATE'])) {
-                            $todayAtt = ['status' => 'terlambat', 'status_label' => 'Terlambat', 'label' => 'Terlambat', 'color' => '#F59E0B', 'time' => $checkIn, 'is_holiday' => false];
-                        } elseif (in_array($rawStatus, ['SAKIT', 'SICK'])) {
-                            $todayAtt = ['status' => 'sakit', 'status_label' => 'Sakit', 'label' => 'Sakit', 'color' => '#38BDF8', 'time' => null, 'is_holiday' => false];
-                        } elseif (in_array($rawStatus, ['IZIN', 'PERMIT'])) {
-                            $todayAtt = ['status' => 'izin', 'status_label' => 'Izin', 'label' => 'Izin', 'color' => '#60A5FA', 'time' => null, 'is_holiday' => false];
-                        } elseif (in_array($rawStatus, ['ALPHA', 'ALPA', 'ABSENT'])) {
-                            $todayAtt = ['status' => 'tidak_hadir', 'status_label' => 'Tidak Hadir', 'label' => 'Tidak Hadir', 'color' => '#EF4444', 'time' => null, 'is_holiday' => false];
-                        }
-                    }
+                    $isBoarding = $this->isStudentBoardingUnit($c);
+                    $unit = $c->educationUnit ?? $c->kelas?->unitPendidikan;
+                    $calendarCtx = $calendarResolver->resolveForUnitAndDate(
+                        $todayWib,
+                        $unit,
+                        $isBoarding ? 'boarding' : 'fullday',
+                        $c
+                    );
 
-                    if (! $todayAtt) {
-                        $perm = $permissions->get($c->id);
-                        if ($perm) {
-                            $isSick = str_contains(strtolower((string) $perm->type), 'sakit');
-                            $todayAtt = ['status' => $isSick ? 'sakit' : 'izin', 'status_label' => $isSick ? 'Sakit' : 'Izin', 'label' => $isSick ? 'Sakit' : 'Izin', 'color' => $isSick ? '#38BDF8' : '#60A5FA', 'time' => null, 'is_holiday' => false];
-                        }
-                    }
-
-                    if (! $todayAtt) {
-                        $lms = $lmsPresensis->get($c->id);
-                        if ($lms) {
-                            $lmsStatus = strtolower(trim((string) ($lms->status ?? $lms->status_hadir ?? '')));
-                            $time = $lms->waktu_presensi ? Carbon::parse($lms->waktu_presensi)->format('H:i') : null;
-                            if (in_array($lmsStatus, ['h', 'hadir', 'present'])) {
-                                $todayAtt = ['status' => 'hadir', 'status_label' => 'Hadir', 'label' => 'Hadir', 'color' => '#10B981', 'time' => $time, 'is_holiday' => false];
-                            } elseif (in_array($lmsStatus, ['t', 'terlambat', 'late'])) {
-                                $todayAtt = ['status' => 'terlambat', 'status_label' => 'Terlambat', 'label' => 'Terlambat', 'color' => '#F59E0B', 'time' => $time, 'is_holiday' => false];
-                            } elseif (in_array($lmsStatus, ['s', 'sakit'])) {
-                                $todayAtt = ['status' => 'sakit', 'status_label' => 'Sakit', 'label' => 'Sakit', 'color' => '#38BDF8', 'time' => null, 'is_holiday' => false];
-                            } elseif (in_array($lmsStatus, ['i', 'izin'])) {
-                                $todayAtt = ['status' => 'izin', 'status_label' => 'Izin', 'label' => 'Izin', 'color' => '#60A5FA', 'time' => null, 'is_holiday' => false];
-                            } else {
-                                $todayAtt = ['status' => 'tidak_hadir', 'status_label' => 'Tidak Hadir', 'label' => 'Tidak Hadir', 'color' => '#EF4444', 'time' => null, 'is_holiday' => false];
+                    // Gabungkan window jadwal untuk kelas anak ini
+                    $scheduleWindow = ['start_minutes' => null, 'end_minutes' => null, 'has_schedule' => false];
+                    foreach ($classes as $cid) {
+                        $w = $classScheduleWindows[(string) $cid] ?? null;
+                        if ($w) {
+                            $scheduleWindow['has_schedule'] = true;
+                            if ($w['start_minutes'] !== null && ($scheduleWindow['start_minutes'] === null || $w['start_minutes'] < $scheduleWindow['start_minutes'])) {
+                                $scheduleWindow['start_minutes'] = $w['start_minutes'];
+                            }
+                            if ($w['end_minutes'] !== null && ($scheduleWindow['end_minutes'] === null || $w['end_minutes'] > $scheduleWindow['end_minutes'])) {
+                                $scheduleWindow['end_minutes'] = $w['end_minutes'];
                             }
                         }
                     }
 
-                    if (! $todayAtt && $schoolHoliday) {
-                        $holidayLabel = str_contains(strtolower($schoolHoliday->judul_pengumuman), 'semester') ? 'Libur Semester' : 'Libur Sekolah';
-                        $todayAtt = ['status' => 'libur', 'status_label' => $holidayLabel, 'label' => $holidayLabel, 'holiday_title' => $schoolHoliday->judul_pengumuman, 'color' => '#F59E0B', 'time' => null, 'is_holiday' => true];
-                    }
-
-                    $rawProgType = strtolower(trim((string) (
-                        $c->educationUnit?->program_type ??
-                        $c->kelas?->unitPendidikan?->program_type ??
-                        ''
-                    )));
-                    $cUnitName = strtolower((string) ($c->educationUnit?->name ?? $c->kelas?->unitPendidikan?->name ?? ''));
-                    $cMeta = is_array($c->metadata) ? $c->metadata : [];
-                    $isBoardingUnit = $rawProgType === 'boarding'
-                        || ! empty($cMeta['dormitory_id'])
-                        || ! empty($cMeta['dormitory'])
-                        || str_contains($cUnitName, 'boarding')
-                        || str_contains($cUnitName, 'pesantren')
-                        || str_contains($cUnitName, 'pondok')
-                        || str_contains($cUnitName, 'mahad')
-                        || str_contains($cUnitName, "ma'had")
-                        || str_contains($cUnitName, 'kulliyatul');
-                    $hasScheduleToday = collect($classes)->contains(fn ($cid) => isset($scheduledClassMap[(string) $cid]));
-
-                    if (! $todayAtt && $isWeekend && ! $isBoardingUnit && ! $hasScheduleToday) {
-                        $todayAtt = ['status' => 'libur', 'status_label' => 'Libur Akhir Pekan', 'label' => 'Libur', 'color' => '#F59E0B', 'time' => null, 'is_holiday' => true];
-                    }
-
-                    if (! $todayAtt) {
-                        $todayAtt = ['status' => 'belum_presensi', 'status_label' => 'Belum Presensi', 'label' => 'Belum Presensi', 'color' => '#94A3B8', 'time' => null, 'is_holiday' => false];
-                    }
-
-                    $progType = $rawProgType ?: ($isBoardingUnit ? 'boarding' : 'fullday');
-                    $isBoarding = $progType === 'boarding' || str_contains(strtolower((string) ($c->kelas?->nama_kelas ?? '')), 'asrama') || str_contains(strtolower((string) ($c->educationUnit?->name ?? '')), 'ponpes');
+                    // Resolusi status presensi dinamis hari ini (Single Source of Truth)
+                    $todayAtt = $this->buildDynamicStudentAttendanceStatus(
+                        $c,
+                        $todayWib,
+                        $calendarCtx,
+                        $attendances->get($c->id),
+                        $permissions->get($c->id),
+                        $lmsPresensis->get($c->id),
+                        $tahfizhLogs->get($c->id),
+                        isset($schoolMutabaahStudentIds[$cidStr]),
+                        isset($worshipHadirStudentIds[$cidStr]),
+                        $schoolHoliday,
+                        $scheduleWindow,
+                        $isBoarding
+                    );
 
                     $c->program_type = $isBoarding ? 'boarding' : 'fullday';
                     $c->is_boarding = $isBoarding;
@@ -3648,14 +4060,20 @@ class StudentParentPortalController extends Controller
 
     public function announcements(Request $request): JsonResponse
     {
-        $role = $request->user()?->getRoleNames()->first();
-        $announcements = PengumumanSekolah::query()
-            ->where('status_aktif', true)
-            ->where('mulai_tampil', '<=', now())
-            ->where(fn ($query) => $query->whereNull('selesai_tampil')->orWhere('selesai_tampil', '>=', now()))
-            ->when($role, fn ($query) => $query->where(fn ($target) => $target
-                ->whereNull('target_peran')
-                ->orWhereJsonContains('target_peran', $role)))
+        $user = $request->user();
+        $isParentUser = $user && $user->hasAnyRole(['Orang Tua', 'orang_tua', 'Parent', 'parent', 'wali_murid']);
+        $hasSpecificChildRequested = $request->filled('child_id') || $request->filled('student_id') || $request->header('X-Child-Id');
+
+        $student = null;
+        if ($hasSpecificChildRequested || ! $isParentUser) {
+            $student = $this->getStudentContext($request);
+            if ($hasSpecificChildRequested && ! $student) {
+                return response()->json(['success' => false, 'message' => 'Data siswa tidak ditemukan.'], 404);
+            }
+        }
+
+        // Gunakan query terisolasi unit yang sama dengan schoolInformation agar pengumuman unit A tidak bocor ke unit B
+        $announcements = $this->schoolInformationQuery($request, $student)
             ->orderByDesc('prioritas')
             ->orderBy('created_at', 'desc')
             ->paginate(15);
