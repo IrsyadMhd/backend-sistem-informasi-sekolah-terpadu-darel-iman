@@ -7537,31 +7537,8 @@ class StudentParentPortalController extends Controller
                     $recTime = $mutCarbon ? $mutCarbon->format('H:i') : null;
                     $rawTime = $recTime ? ($today . ' ' . $recTime . ':00') : ($today . ' 00:00:00');
 
-                    $mutabaahItems = DB::table('mutabaah_daily_details as d')
-                        ->join('mutabaah_agenda_items as a', 'a.id', '=', 'd.agenda_item_id')
-                        ->leftJoin('mutabaah_categories as c', 'c.id', '=', 'a.category_id')
-                        ->where('d.daily_header_id', $mutabaahHeader->id)
-                        ->select(
-                            'a.name',
-                            'a.code',
-                            'c.name as category_name',
-                            'd.status_value',
-                            'd.numeric_value',
-                            'd.text_value',
-                            'd.notes'
-                        )
-                        ->orderBy('c.id')
-                        ->orderBy('a.id')
-                        ->get()
                     $mutabaahItems = collect($mutabaahDailyItems)
                         ->map(fn ($it) => [
-                            'name' => $it->name,
-                            'code' => $it->code,
-                            'category_name' => $it->category_name,
-                            'status_value' => $it->status_value,
-                            'numeric_value' => $it->numeric_value,
-                            'text_value' => $it->text_value,
-                            'notes' => $it->notes,
                             'name' => $it['name'],
                             'code' => $it['code'],
                             'category_name' => $it['category_name'],
@@ -7873,8 +7850,6 @@ class StudentParentPortalController extends Controller
                     ->get();
 
                 foreach ($materialsToday as $mat) {
-                    $matTime = $mat->tanggal_publish ?: $mat->created_at;
-                    $matCarbon = Carbon::parse($matTime ?: ($today . ' 07:30:00'))->timezone('Asia/Jakarta');
                     $pubCarbon = $mat->tanggal_publish ? Carbon::parse($mat->tanggal_publish)->timezone('Asia/Jakarta') : null;
                     $createdCarbon = $mat->created_at ? Carbon::parse($mat->created_at)->timezone('Asia/Jakarta') : null;
                     if ($pubCarbon && $pubCarbon->format('H:i:s') === '00:00:00' && $createdCarbon && $createdCarbon->toDateString() === $today) {
