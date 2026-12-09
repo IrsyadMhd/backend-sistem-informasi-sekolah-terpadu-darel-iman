@@ -2008,7 +2008,9 @@ class TeacherPortalController extends Controller
             ->count();
         abort_unless($allowedStudentCount === $studentIds->count(), 403, 'Daftar siswa berada di luar kelas assignment guru.');
 
-        \Illuminate\Support\Facades\DB::transaction(function () use ($request, $schedule) {
+        $subjectKkm = (float) (Subject::query()->whereKey($request->subject_id)->value('kkm') ?? 75.0);
+
+        \Illuminate\Support\Facades\DB::transaction(function () use ($request, $schedule, $subjectKkm) {
             foreach ($request->grades as $g) {
                 $tugas = $g['nilai_tugas'] ?? null;
                 $kuis = $g['nilai_kuis'] ?? $g['score_quiz'] ?? null;
@@ -2050,6 +2052,7 @@ class TeacherPortalController extends Controller
                 }
 
                 $existingMetadata = is_array($grade->metadata) ? $grade->metadata : [];
+                $resolvedFinalScore = $g['nilai_akhir'] ?? $calcAkhir;
 
                 $payload = [
                     'kelas_id' => $schedule->kelas_id,
@@ -2058,12 +2061,20 @@ class TeacherPortalController extends Controller
                     'score_quiz' => $kuis,
                     'score_midterm' => $uts,
                     'score_final' => $uas,
-                    'final_score' => $g['nilai_akhir'] ?? $calcAkhir,
+                    'final_score' => $resolvedFinalScore,
                     'notes' => $catatan,
                     'metadata' => $incomingMetadata !== null
                         ? array_merge($existingMetadata, $incomingMetadata)
                         : $grade->metadata,
                 ];
+
+                if ($resolvedFinalScore !== null) {
+                    $finalFloat = (float) $resolvedFinalScore;
+                    $payload['grade_letter'] = StudentGrade::getGradeLetter($finalFloat);
+                    $payload['is_passed'] = $finalFloat >= $subjectKkm;
+                } elseif (! $grade->exists) {
+                    $payload['is_passed'] = false;
+                }
 
                 $grade->fill($payload);
 

@@ -280,8 +280,13 @@ return count($ids);
 
         if ($resource === 'supervisor-assignments' && in_array($data['supervisor_type'], ['musyrif', 'musyrifah'], true)) {
             $unit = EducationUnit::find($data['education_unit_id']);
-            $scopeName = strtolower(($unit?->name ?? '').' '.($unit?->level ?? ''));
-            if ($unit && ! str_contains($scopeName, 'pesantren') && ! str_contains($scopeName, "ma'had") && ! str_contains($scopeName, 'mahad')) {
+            $scopeName = strtolower(($unit?->name ?? '').' '.($unit?->level ?? '').' '.($unit?->code ?? ''));
+            $isBoarding = strtolower((string) ($unit?->program_type ?? '')) === 'boarding'
+                || str_contains($scopeName, 'pesantren')
+                || str_contains($scopeName, 'ponpes')
+                || str_contains($scopeName, "ma'had")
+                || str_contains($scopeName, 'mahad');
+            if ($unit && ! $isBoarding) {
                 throw ValidationException::withMessages(['education_unit_id' => 'Musyrif/Musyrifah hanya dapat ditugaskan pada unit Pesantren atau Ma’had.']);
             }
         }
