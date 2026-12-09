@@ -6,7 +6,9 @@ use App\Models\MutabaahDailyHeader;
 use App\Models\MutabaahParentSignature;
 use App\Models\ParentModel;
 use App\Models\Student;
+use App\Models\TahfizhDailyLog;
 use App\Models\User;
+use App\Models\WorshipAttendanceDetail;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -399,7 +401,65 @@ class MutabaahPortalService
                 ->keyBy('agenda_item_id');
         });
 
-        $enrichedDetails = $details->map(function ($d) use ($programType, $isBoarding, $rules, $header, $isFullHomeDay) {
+        $worshipDetailsByPrayer = collect();
+        $tahfizhTodayLog = null;
+        try {
+            if (Schema::hasTable('worship_attendance_details')) {
+                $worshipRows = WorshipAttendanceDetail::query()
+                    ->with(['session.template'])
+                    ->where('student_id', $student->id)
+                    ->whereHas('session', fn ($q) => $q->whereDate('session_date', $date))
+                    ->get();
+
+                $prayerMatchTokens = [
+                    'subuh' => ['subuh', 'shubuh'],
+                    'dhuha' => ['dhuha', 'duha'],
+                    'zuhur' => ['zuhur', 'dzuhur', 'dhuhur'],
+                    'asar' => ['asar', 'ashar', 'ashr'],
+                    'magrib' => ['magrib', 'maghrib'],
+                    'isya' => ['isya'],
+                    'tahajud' => ['tahajud', 'qiyam', 'lail'],
+                ];
+
+                foreach ($worshipRows as $wd) {
+                    if (! $wd->attendance_status) {
+                        continue;
+                    }
+                    $rawPrayer = strtolower(trim((string) ($wd->session?->template?->prayer_name ?: $wd->session?->template?->nama ?: '')));
+                    foreach ($prayerMatchTokens as $pKey => $tokens) {
+                        foreach ($tokens as $tok) {
+                            if (str_contains($rawPrayer, $tok) && ! $worshipDetailsByPrayer->has($pKey)) {
+                                $worshipDetailsByPrayer->put($pKey, $wd);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if ($isBoarding && Schema::hasTable('tahfizh_daily_logs')) {
+                $tahfizhTodayLog = TahfizhDailyLog::query()
+                    ->where('student_id', $student->id)
+                    ->whereDate('record_date', $date)
+                    ->latest('created_at')
+                    ->first();
+            }
+        } catch (\Throwable) {
+            $worshipDetailsByPrayer = collect();
+            $tahfizhTodayLog = null;
+        }
+
+        $prayerKeyTokens = [
+            'subuh' => ['subuh', 'shubuh'],
+            'dhuha' => ['dhuha', 'duha'],
+            'zuhur' => ['zuhur', 'dzuhur', 'dhuhur'],
+            'asar' => ['asar', 'ashar', 'ashr'],
+            'magrib' => ['magrib', 'maghrib'],
+            'isya' => ['isya'],
+            'tahajud' => ['tahajud', 'qiyam', 'lail'],
+        ];
+
+        $enrichedDetails = $details->map(function ($d) use ($programType, $isBoarding, $rules, $header, $isFullHomeDay, $worshipDetailsByPrayer, $tahfizhTodayLog, $prayerKeyTokens) {
             $rule = $rules->get($d->agenda_item_id);
             $isHome = $isFullHomeDay || ($programType === 'fullday' && (
                 ($rule ? in_array($rule->input_source, ['parent', 'either']) : false) ||
@@ -409,12 +469,61 @@ class MutabaahPortalService
             // Status riil amalan dari basis data PostgreSQL
             $realStatus = $d->status_value ?: null;
             $inputSource = $d->input_source ?: ($isHome ? 'parent' : ($isBoarding ? 'musyrif' : 'teacher'));
+            $verificationStatus = $d->verification_status ?? 'pending';
+            $syncedTextValue = $d->text_value;
+            $syncedNotes = $d->notes;
+
+            if (empty($realStatus)) {
+                $haystack = strtolower((string) ($d->agenda_code ?? '') . ' ' . (string) ($d->name ?? ''));
+                $matchedWorship = null;
+                foreach ($prayerKeyTokens as $pKey => $tokens) {
+                    foreach ($tokens as $tok) {
+                        if (str_contains($haystack, $tok)) {
+                            $matchedWorship = $worshipDetailsByPrayer->get($pKey);
+                            break 2;
+                        }
+                    }
+                }
+
+                if ($matchedWorship) {
+                    $rawWorshipStatus = strtolower((string) $matchedWorship->attendance_status);
+                    if (in_array($rawWorshipStatus, ['hadir_berjamaah', 'hadir_sendiri', 'hadir', 'selesai'], true)) {
+                        $realStatus = 'good';
+                        $syncedNotes = $syncedNotes ?: ($rawWorshipStatus === 'hadir_sendiri' ? 'Munfarid (Musyrif)' : 'Sholat Berjamaah (Musyrif)');
+                    } elseif ($rawWorshipStatus === 'terlambat') {
+                        $realStatus = 'less';
+                        $syncedNotes = $syncedNotes ?: 'Terlambat (Musyrif)';
+                    } elseif (in_array($rawWorshipStatus, ['izin', 'sakit', 'uzur_syarii', 'haid', 'dispensasi'], true)) {
+                        $realStatus = 'na';
+                        $syncedNotes = $syncedNotes ?: 'Uzur / Izin (Musyrif)';
+                    } else {
+                        $realStatus = 'not_done';
+                        $syncedNotes = $syncedNotes ?: 'Tidak Hadir (Musyrif)';
+                    }
+                    $inputSource = 'musyrif';
+                    $verificationStatus = 'verified';
+                } elseif ($isBoarding && $tahfizhTodayLog && (str_contains($haystack, 'tilawah') || str_contains($haystack, 'tahfizh') || str_contains($haystack, 'hafalan') || str_contains($haystack, 'murajaah'))) {
+                    $surahName = $tahfizhTodayLog->hafalan_surah_name ?: ($tahfizhTodayLog->surah ?: ($tahfizhTodayLog->tilawah_text ?: $tahfizhTodayLog->murajaah_text));
+                    $ayahRange = ($tahfizhTodayLog->hafalan_ayah_start && $tahfizhTodayLog->hafalan_ayah_end)
+                        ? " (Ayat {$tahfizhTodayLog->hafalan_ayah_start}–{$tahfizhTodayLog->hafalan_ayah_end})"
+                        : '';
+                    $realStatus = 'good';
+                    $inputSource = 'musyrif';
+                    $verificationStatus = 'verified';
+                    $syncedTextValue = $syncedTextValue ?: trim("Setoran Tahfizh: {$surahName}{$ayahRange}");
+                    $syncedNotes = $syncedNotes ?: ($tahfizhTodayLog->notes_teacher ?: 'Tercatat di setoran Tahfizh Musyrif');
+                }
+            }
+
             $isParentFilled = $inputSource === 'parent' && ! empty($realStatus);
             $isStaffFilled = in_array($inputSource, ['teacher', 'supervisor', 'school', 'admin', 'guru', 'musyrif']) && ! empty($realStatus);
 
             return (object) array_merge((array) $d, [
                 'status_value' => $realStatus,
+                'text_value' => $syncedTextValue,
+                'notes' => $syncedNotes,
                 'input_source' => $inputSource,
+                'verification_status' => $verificationStatus,
                 'is_parent_filled' => $isParentFilled,
                 'is_staff_filled' => $isStaffFilled,
                 'scope' => $isFullHomeDay ? 'home' : ($isBoarding ? 'boarding' : ($isHome ? 'home' : 'school')),
@@ -444,10 +553,21 @@ class MutabaahPortalService
         $semester['semester_name'] = $semesterName;
         $semester['academic_year'] = $activeSemester?->academicYear?->name ?? null;
 
-        $todayGoodCount = (int) ($header->good_count ?? $enrichedDetails->filter(fn ($d) => $d->status_value === 'good')->count());
-        $todayLessCount = (int) ($header->less_count ?? $enrichedDetails->filter(fn ($d) => $d->status_value === 'less')->count());
-        $todayNotDoneCount = (int) ($header->not_done_count ?? $enrichedDetails->filter(fn ($d) => $d->status_value === 'not_done')->count());
-        $todayNaCount = (int) ($header->na_count ?? $enrichedDetails->filter(fn ($d) => $d->status_value === 'na')->count());
+        $syncedGoodCount = $enrichedDetails->filter(fn ($d) => $d->status_value === 'good')->count();
+        $syncedLessCount = $enrichedDetails->filter(fn ($d) => $d->status_value === 'less')->count();
+        $syncedNotDoneCount = $enrichedDetails->filter(fn ($d) => $d->status_value === 'not_done')->count();
+        $syncedNaCount = $enrichedDetails->filter(fn ($d) => $d->status_value === 'na')->count();
+
+        $todayGoodCount = max((int) ($header->good_count ?? 0), $syncedGoodCount);
+        $todayLessCount = max((int) ($header->less_count ?? 0), $syncedLessCount);
+        $todayNotDoneCount = max((int) ($header->not_done_count ?? 0), $syncedNotDoneCount);
+        $todayNaCount = max((int) ($header->na_count ?? 0), $syncedNaCount);
+
+        $effectiveScore = $header?->score;
+        if ($effectiveScore === null && ($todayGoodCount + $todayLessCount) > 0) {
+            $applicableItems = max(1, $enrichedDetails->count() - $todayNaCount);
+            $effectiveScore = number_format((($todayGoodCount + ($todayLessCount * 0.5)) / $applicableItems) * 100, 2, '.', '');
+        }
 
         return [
             'student' => ['id' => $student->id, 'name' => $student->full_name, 'nis' => $student->nis, 'photo' => data_get($student->metadata, 'photo'), 'unit' => $student->educationUnit?->name, 'class_name' => $student->kelas?->nama_kelas ?? $student->kelas?->name ?? $student->schoolClass?->name],
@@ -458,7 +578,7 @@ class MutabaahPortalService
             'care_location' => $isFullHomeDay ? 'home' : ($isBoarding ? 'boarding' : 'home'),
             'calendar_context' => $calendarContext,
             'today' => $header ? [
-                'id' => $header->id, 'status' => $header->status, 'score' => $header->score,
+                'id' => $header->id, 'status' => $header->status, 'score' => $effectiveScore,
                 'total_items' => $header->total_items,
                 'program' => $programType,
                 'care_location' => $isFullHomeDay ? 'home' : ($isBoarding ? 'boarding' : 'home'),
