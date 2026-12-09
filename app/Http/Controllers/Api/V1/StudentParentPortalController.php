@@ -6727,6 +6727,9 @@ class StudentParentPortalController extends Controller
             || str_contains($unitName, 'boarding')
             || str_contains($unitName, 'pesantren')
             || str_contains($unitName, 'pondok')
+            || str_contains($unitName, 'ponpes')
+            || str_contains($unitName, 'mahad')
+            || str_contains($unitName, "ma'had")
             || str_contains($unitName, 'kulliyatul');
 
         $programType = $isBoarding ? 'boarding' : 'fullday';
@@ -7327,7 +7330,7 @@ class StudentParentPortalController extends Controller
                     continue;
                 }
 
-                $tahfizhTeacherName = $tLog->teacher?->full_name ?? $tLog->teacherUser?->name ?? $tLog->employee?->name ?? $tLog->teacher_name ?? null;
+                $tahfizhTeacherName = $tLog->teacher_name ?? $tLog->teacher?->full_name ?? $tLog->teacherUser?->name ?? $tLog->employee?->name ?? null;
 
                 $activities[] = [
                     'id' => 'tahfizh-' . $tLog->id,
