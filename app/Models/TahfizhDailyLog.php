@@ -139,6 +139,14 @@ class TahfizhDailyLog extends Model
 
     public function getTeacherNameAttribute(): ?string
     {
+        if (! empty($this->signature_teacher)) {
+            return $this->signature_teacher;
+        }
+
+        if ($this->relationLoaded('employee') && $this->employee?->nama_lengkap) {
+            return $this->employee->nama_lengkap;
+        }
+
         if ($this->relationLoaded('teacher') && $this->teacher) {
             if ($this->teacher->relationLoaded('user') && $this->teacher->user?->name) {
                 return $this->teacher->user->name;
@@ -148,15 +156,11 @@ class TahfizhDailyLog extends Model
             }
         }
 
-        if ($this->relationLoaded('employee') && $this->employee?->nama_lengkap) {
-            return $this->employee->nama_lengkap;
-        }
-
         if ($this->relationLoaded('teacherUser') && $this->teacherUser?->name) {
             return $this->teacherUser->name;
         }
 
-        return $this->signature_teacher ?? null;
+        return null;
     }
 
     public function getSetoranTypeAttribute(): string

@@ -6932,6 +6932,102 @@ class StudentParentPortalController extends Controller
             ->latest('updated_at')
             ->first();
 
+        $mutabaahDailyItems = [];
+        if ($mutabaahHeader) {
+            try {
+                $mutabaahDailyItems = DB::table('mutabaah_daily_details as d')
+                    ->join('mutabaah_agenda_items as a', 'a.id', '=', 'd.agenda_item_id')
+                    ->leftJoin('mutabaah_categories as c', 'c.id', '=', 'a.category_id')
+                    ->where('d.daily_header_id', $mutabaahHeader->id)
+                    ->select(
+                        'a.name',
+                        'a.code',
+                        'c.name as category_name',
+                        'd.status_value',
+                        'd.numeric_value',
+                        'd.text_value',
+                        'd.notes',
+                        'd.updated_at'
+                    )
+                    ->orderBy('c.id')
+                    ->orderBy('a.id')
+                    ->get()
+                    ->map(fn ($it) => [
+                        'name' => $it->name,
+                        'code' => $it->code,
+                        'category_name' => $it->category_name,
+                        'status_value' => $it->status_value,
+                        'numeric_value' => $it->numeric_value,
+                        'text_value' => $it->text_value,
+                        'notes' => $it->notes,
+                        'updated_at' => $it->updated_at,
+                    ])
+                    ->values()
+                    ->all();
+            } catch (\Throwable $e) {
+                $mutabaahDailyItems = [];
+            }
+        }
+
+        // Sinkronkan status sholat dari Mutabaah Yaumiyah ke badge sholat jika belum ada data WorshipAttendanceDetail
+        if (! empty($mutabaahDailyItems)) {
+            $prayerMatchTokens = [
+                'subuh' => ['subuh'],
+                'dhuha' => ['dhuha', 'duha'],
+                'zuhur' => ['zuhur', 'dzuhur'],
+                'asar' => ['asar', 'ashar'],
+                'magrib' => ['magrib', 'maghrib'],
+                'isya' => ['isya'],
+                'tahajud' => ['tahajud', 'qiyamul'],
+            ];
+
+            $prayersList = $prayersList->map(function ($pItem) use ($mutabaahDailyItems, $prayerMatchTokens) {
+                if (($pItem['status'] ?? 'pending') !== 'pending') {
+                    return $pItem;
+                }
+
+                $tokens = $prayerMatchTokens[$pItem['prayer_key']] ?? [$pItem['prayer_key']];
+                foreach ($mutabaahDailyItems as $mItem) {
+                    $sv = strtolower(trim((string) ($mItem['status_value'] ?? '')));
+                    if ($sv === '') {
+                        continue;
+                    }
+                    $haystack = strtolower((string) ($mItem['code'] ?? '') . ' ' . (string) ($mItem['name'] ?? ''));
+                    $matched = false;
+                    foreach ($tokens as $tok) {
+                        if (str_contains($haystack, $tok)) {
+                            $matched = true;
+                            break;
+                        }
+                    }
+                    if (! $matched) {
+                        continue;
+                    }
+
+                    if ($sv === 'good') {
+                        $pItem['status'] = 'hadir_berjamaah';
+                        $pItem['status_label'] = 'Baik (Mutabaah)';
+                    } elseif ($sv === 'less') {
+                        $pItem['status'] = 'hadir_sendiri';
+                        $pItem['status_label'] = 'Kurang (Mutabaah)';
+                    } elseif ($sv === 'not_done') {
+                        $pItem['status'] = 'tidak_hadir';
+                        $pItem['status_label'] = 'Belum Dilaksanakan';
+                    } elseif ($sv === 'na') {
+                        $pItem['status'] = 'uzur';
+                        $pItem['status_label'] = 'Uzur / N/A';
+                    }
+
+                    if (! empty($mItem['updated_at'])) {
+                        $pItem['time'] = Carbon::parse($mItem['updated_at'])->timezone('Asia/Jakarta')->format('H:i');
+                    }
+                    break;
+                }
+
+                return $pItem;
+            })->values();
+        }
+
         $mutabaahInfo = [
             'has_entry' => (bool) $mutabaahHeader,
             'good_count' => (int) ($mutabaahHeader?->good_count ?? 0),
@@ -7457,6 +7553,7 @@ class StudentParentPortalController extends Controller
                         ->orderBy('c.id')
                         ->orderBy('a.id')
                         ->get()
+                    $mutabaahItems = collect($mutabaahDailyItems)
                         ->map(fn ($it) => [
                             'name' => $it->name,
                             'code' => $it->code,
@@ -7465,6 +7562,13 @@ class StudentParentPortalController extends Controller
                             'numeric_value' => $it->numeric_value,
                             'text_value' => $it->text_value,
                             'notes' => $it->notes,
+                            'name' => $it['name'],
+                            'code' => $it['code'],
+                            'category_name' => $it['category_name'],
+                            'status_value' => $it['status_value'],
+                            'numeric_value' => $it['numeric_value'],
+                            'text_value' => $it['text_value'],
+                            'notes' => $it['notes'],
                         ])
                         ->values()
                         ->all();
@@ -7771,6 +7875,13 @@ class StudentParentPortalController extends Controller
                 foreach ($materialsToday as $mat) {
                     $matTime = $mat->tanggal_publish ?: $mat->created_at;
                     $matCarbon = Carbon::parse($matTime ?: ($today . ' 07:30:00'))->timezone('Asia/Jakarta');
+                    $pubCarbon = $mat->tanggal_publish ? Carbon::parse($mat->tanggal_publish)->timezone('Asia/Jakarta') : null;
+                    $createdCarbon = $mat->created_at ? Carbon::parse($mat->created_at)->timezone('Asia/Jakarta') : null;
+                    if ($pubCarbon && $pubCarbon->format('H:i:s') === '00:00:00' && $createdCarbon && $createdCarbon->toDateString() === $today) {
+                        $matCarbon = $createdCarbon;
+                    } else {
+                        $matCarbon = $pubCarbon ?: ($createdCarbon ?: Carbon::parse($today . ' 07:30:00', 'Asia/Jakarta'));
+                    }
                     if ($isViewingTodayDate && $matCarbon->gt($nowWib)) {
                         continue;
                     }
