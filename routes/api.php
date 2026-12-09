@@ -1616,6 +1616,7 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('/permits', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'store']);
             Route::post('/permits/batch-schedule', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'batchSchedule']);
             Route::post('/permits/emergency-exit', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'emergencyExit']);
+            Route::post('/permits/{permit}/review', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'reviewPermit']);
             Route::post('/permits/{permit}/checkout', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'checkout']);
             Route::post('/permits/{permit}/return-checkin', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'returnCheckin']);
             Route::post('/permits/{permit}/review-extension', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'reviewExtension']);

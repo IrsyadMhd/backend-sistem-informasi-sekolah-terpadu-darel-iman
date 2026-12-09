@@ -486,6 +486,82 @@ class DormitoryPermitController extends Controller
     }
 
     /**
+     * Review Pengajuan Izin Asrama dari Orang Tua / Santri (status 'diajukan' -> 'disetujui' / 'ditolak')
+     */
+    public function reviewPermit(Request $request, DormitoryPermit $permit): JsonResponse
+    {
+        $this->assertPermitAccess($permit);
+
+        $validated = $request->validate([
+            'action' => 'required|string|in:approve,reject',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        if ($permit->status !== 'diajukan') {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Pengajuan izin asrama ini sudah diproses sebelumnya.',
+            ], 422);
+        }
+
+        $user = $request->user();
+        $musyrifEmployee = $user ? Employee::where('user_id', $user->id)->first() : null;
+        $notesText = trim((string) ($validated['notes'] ?? ''));
+
+        if ($validated['action'] === 'approve') {
+            $permit->update([
+                'status' => 'disetujui',
+                'approved_by_musyrif_id' => $musyrifEmployee?->id,
+                'notes' => trim(($permit->notes ? $permit->notes . "\n" : '') . ($notesText !== '' ? "[Disetujui Musyrif] {$notesText}" : '[Disetujui Musyrif]')),
+            ]);
+
+            if ($permit->student_id) {
+                app(ParentStudentNotificationService::class)->notifyForStudent(
+                    studentId: (string) $permit->student_id,
+                    title: 'Izin Asrama Disetujui',
+                    body: "Pengajuan izin asrama ({$permit->permit_number}) telah disetujui pengurus asrama." . ($notesText !== '' ? " Catatan: {$notesText}" : ''),
+                    channel: 'dormitory_permit',
+                    metadata: ['type' => 'dormitory_permit_approved', 'permit_id' => (string) $permit->id],
+                    includeStudent: true
+                );
+            }
+
+            $this->broadcastPermitActivity($permit->fresh(), 'issued');
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Pengajuan izin asrama disetujui.',
+                'data' => $permit->fresh(['student', 'educationUnit', 'musyrif']),
+            ]);
+        }
+
+        $rejectReason = $notesText !== '' ? $notesText : 'Permohonan izin asrama tidak disetujui.';
+        $permit->update([
+            'status' => 'ditolak',
+            'approved_by_musyrif_id' => $musyrifEmployee?->id,
+            'rejection_reason' => $rejectReason,
+            'notes' => trim(($permit->notes ? $permit->notes . "\n" : '') . "[Ditolak Musyrif] {$rejectReason}"),
+        ]);
+
+        if ($permit->student_id) {
+            app(ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $permit->student_id,
+                title: 'Izin Asrama Ditolak',
+                body: "Pengajuan izin asrama ({$permit->permit_number}) ditolak. Alasan: {$rejectReason}",
+                channel: 'dormitory_permit',
+                metadata: ['type' => 'dormitory_permit_rejected', 'permit_id' => (string) $permit->id],
+                includeStudent: true
+            );
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Pengajuan izin asrama telah ditolak.',
+            'data' => $permit->fresh(['student', 'educationUnit', 'musyrif']),
+        ]);
+    }
+
+    /**
      * Tap Gate Out (Santri meninggalkan asrama)
      */
     public function checkout(Request $request, DormitoryPermit $permit): JsonResponse
