@@ -94,6 +94,7 @@ return [
             'prefix' => '',
             'prefix_indexes' => true,
             'search_path' => 'public',
+            'timezone' => env('DB_TIMEZONE', 'Asia/Jakarta'),
             'sslmode' => 'prefer',
         ],
 

@@ -2270,7 +2270,7 @@ class TeacherPortalController extends Controller
             'murajaah_lembar' => $murajaahLembar,
             'murajaah_text' => $murajaahText,
             'notes_teacher' => array_key_exists('notes_teacher', $validated) ? $validated['notes_teacher'] : ($existingLog?->notes_teacher ?? null),
-            'signature_teacher' => $teacher?->full_name ?? $employee?->nama_lengkap ?? $request->user()->name,
+            'signature_teacher' => $employee?->nama_lengkap ?? $request->user()?->name ?? $teacher?->full_name,
             'status' => 'verified',
             'metadata' => $metadata,
         ];
