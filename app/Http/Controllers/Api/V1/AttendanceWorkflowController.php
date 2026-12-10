@@ -1075,9 +1075,11 @@ class AttendanceWorkflowController extends Controller
 
     public function report(Request $request): JsonResponse
     {
-        $this->permit($request, ['lesson_attendance.export', 'homeroom_attendance.export', 'student_attendance.view_own'], [
+        $this->permit($request, ['lesson_attendance.export', 'homeroom_attendance.export', 'student_attendance.view_own', 'attendance.view'], [
             'Guru', 'Wali Kelas', 'Siswa', 'Kepala Sekolah', 'kepala_sekolah', 'kepsek',
-            'Yayasan', 'Pengurus Yayasan', 'Ketua Yayasan', 'Divisi Pendidikan', 'Tata Usaha', 'Admin',
+            'Yayasan', 'Pengurus Yayasan', 'Ketua Yayasan', 'Divisi Pendidikan',
+            'Tata Usaha', 'TU', 'Operator', 'operator',
+            'Waka Kurikulum', 'Wakil Kurikulum', 'Waka Kesiswaan', 'Wakil Kesiswaan', 'Admin',
         ]);
 
         $query = $this->buildReportQuery($request);
@@ -1109,9 +1111,11 @@ class AttendanceWorkflowController extends Controller
 
     public function export(Request $request)
     {
-        $this->permit($request, ['lesson_attendance.export', 'homeroom_attendance.export', 'student_attendance.view_own'], [
+        $this->permit($request, ['lesson_attendance.export', 'homeroom_attendance.export', 'student_attendance.view_own', 'attendance.view'], [
             'Guru', 'Wali Kelas', 'Siswa', 'Kepala Sekolah', 'kepala_sekolah', 'kepsek',
-            'Yayasan', 'Pengurus Yayasan', 'Ketua Yayasan', 'Divisi Pendidikan', 'Tata Usaha', 'Admin',
+            'Yayasan', 'Pengurus Yayasan', 'Ketua Yayasan', 'Divisi Pendidikan',
+            'Tata Usaha', 'TU', 'Operator', 'operator',
+            'Waka Kurikulum', 'Wakil Kurikulum', 'Waka Kesiswaan', 'Wakil Kesiswaan', 'Admin',
         ]);
 
         @ini_set('memory_limit', '512M');

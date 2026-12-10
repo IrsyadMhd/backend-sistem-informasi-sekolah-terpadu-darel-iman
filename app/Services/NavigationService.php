@@ -371,6 +371,22 @@ class NavigationService
                     return false;
                 }
             }
+
+            if ($menu->id === 'dash-tu' || $menu->path === '/dashboard/tata-usaha') {
+                $isPureOperator = RoleName::userHasAny($user, ['operator'])
+                    && ! RoleName::userHasAny($user, ['tata usaha', 'tu', 'tata_usaha', 'kepala sekolah', 'kepala_sekolah', 'kepsek']);
+                if ($isPureOperator) {
+                    return false;
+                }
+            }
+
+            if ($menu->id === 'dash-waka-kurikulum' || $menu->path === '/dashboard/waka-kurikulum') {
+                $isPureWakaKesiswaan = RoleName::userHasAny($user, ['waka kesiswaan', 'wakil kesiswaan', 'waka_kesiswaan'])
+                    && ! RoleName::userHasAny($user, ['waka kurikulum', 'wakil kurikulum', 'waka_kurikulum', 'wakil kepala sekolah', 'kepala sekolah', 'kepala_sekolah', 'kepsek']);
+                if ($isPureWakaKesiswaan) {
+                    return false;
+                }
+            }
         }
 
         // 6. Strict scoping untuk modul dan menu Pengaturan:
@@ -443,6 +459,22 @@ class NavigationService
             }
         }
 
+        if ($menu->id === 'dash-tu' || $menu->path === '/dashboard/tata-usaha') {
+            $isPureOperator = RoleName::userHasAny($user, ['operator'])
+                && ! RoleName::userHasAny($user, ['tata usaha', 'tu', 'tata_usaha', 'kepala sekolah', 'kepala_sekolah', 'kepsek']);
+            if ($isPureOperator) {
+                return false;
+            }
+        }
+
+        if ($menu->id === 'dash-waka-kurikulum' || $menu->path === '/dashboard/waka-kurikulum') {
+            $isPureWakaKesiswaan = RoleName::userHasAny($user, ['waka kesiswaan', 'wakil kesiswaan', 'waka_kesiswaan'])
+                && ! RoleName::userHasAny($user, ['waka kurikulum', 'wakil kurikulum', 'waka_kurikulum', 'wakil kepala sekolah', 'kepala sekolah', 'kepala_sekolah', 'kepsek']);
+            if ($isPureWakaKesiswaan) {
+                return false;
+            }
+        }
+
         // 3. Evaluate explicit required permissions first for non-superadmin users
         $requiredPermissions = (array) $menu->required_permissions;
         if (! empty($requiredPermissions)) {
@@ -468,8 +500,14 @@ class NavigationService
             'dash-waka-kurikulum' => RoleName::userHasAny($user, [
                 'waka kurikulum', 'wakil kurikulum', 'wakil kepala sekolah',
             ]),
+            'dash-waka-kesiswaan' => RoleName::userHasAny($user, [
+                'waka kesiswaan', 'wakil kesiswaan', 'wakil kepala sekolah',
+            ]),
             'dash-tu' => RoleName::userHasAny($user, [
-                'tata usaha', 'tu', 'operator',
+                'tata usaha', 'tu',
+            ]),
+            'dash-operator' => RoleName::userHasAny($user, [
+                'operator',
             ]),
             'dash-tahfizh' => RoleName::userHasAny($user, [
                 'guru tahfizh', 'super admin', 'admin', 'kepala sekolah', 'kepsek',

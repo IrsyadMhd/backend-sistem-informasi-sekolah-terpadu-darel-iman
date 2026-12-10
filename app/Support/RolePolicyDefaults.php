@@ -479,10 +479,13 @@ final class RolePolicyDefaults
     public static function extractFromRole(Role $role): array
     {
         $defaults = self::forRoleName((string) $role->name, (int) ($role->level ?? 5));
+        $roleLevel = $role->level !== null ? (int) $role->level : null;
 
         return [
             'name' => $role->name,
-            'level' => (int) ($role->level ?? $defaults['level'] ?? 5),
+            'level' => ($roleLevel !== null && $roleLevel > 0 && $roleLevel < 99)
+                ? $roleLevel
+                : (int) ($defaults['level'] ?? 5),
             'scope_type' => $role->scope_type ?: $defaults['scope_type'],
             'portal_group' => $role->portal_group ?: $defaults['portal_group'],
             'default_route' => $role->default_route ?: $defaults['default_route'],

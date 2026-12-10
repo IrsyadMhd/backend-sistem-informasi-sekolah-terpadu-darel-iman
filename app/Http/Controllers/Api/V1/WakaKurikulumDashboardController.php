@@ -27,6 +27,15 @@ class WakaKurikulumDashboardController extends Controller
             ], 401);
         }
 
+        $isAuthorized = $user->is_superadmin
+            || $user->can('dashboard.waka-kurikulum.view')
+            || \App\Support\RoleName::userHasAny($user, [
+                'super admin', 'admin', 'kepala sekolah', 'kepsek',
+                'divisi pendidikan', 'kepala bidang pendidikan', 'divisi kurikulum',
+                'waka kurikulum', 'wakil kurikulum', 'wakil kepala sekolah',
+            ]);
+        abort_unless($isAuthorized, 403, 'Anda tidak memiliki izin Dashboard Waka Kurikulum.');
+
         $params = $request->except(['refresh', 'fresh', '_t']);
         $cacheKey = 'waka_kurikulum_dash_' . $user->id . '_' . md5(json_encode($params));
         $forceRefresh = $request->boolean('refresh') || $request->boolean('fresh') || app()->runningUnitTests();

@@ -26,7 +26,7 @@ class LmsPenilaianResource extends JsonResource
 
             'final_score' => (float) $this->final_score,
             'grade_letter' => $this->grade_letter,
-            'is_passed' => (bool) $this->is_passed,
+            'is_passed' => $this->resource->resolveIsPassed(),
             'notes' => $this->notes,
 
             'weights_config' => [
@@ -34,7 +34,7 @@ class LmsPenilaianResource extends JsonResource
                 'bobot_uh' => (float) ($meta['bobot_uh'] ?? 25.0),
                 'bobot_uts' => (float) ($meta['bobot_uts'] ?? 25.0),
                 'bobot_uas' => (float) ($meta['bobot_uas'] ?? 30.0),
-                'nilai_kkm' => (float) ($meta['nilai_kkm'] ?? 75.0),
+                'nilai_kkm' => $this->resource->resolveKkmThreshold(),
                 'synced_at' => $meta['synced_at'] ?? null,
             ],
 

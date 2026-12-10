@@ -63,4 +63,50 @@ class OperatorDashboardService
             ],
         ];
     }
+
+    public function getUnitUsers($user, array $filters = []): array
+    {
+        $employee = Employee::where('user_id', $user->id)->first();
+        $unitId = $employee ? $employee->unit_id : null;
+        $perPage = min(max((int) ($filters['per_page'] ?? 10), 1), 100);
+        $search = trim((string) ($filters['search'] ?? ''));
+
+        $baseQuery = User::query()
+            ->with(['roles:id,name', 'employee:id,user_id,unit_id,nama_lengkap,niy'])
+            ->where('is_active', true);
+
+        if ($unitId) {
+            $baseQuery->whereHas('employee', fn ($query) => $query->where('unit_id', $unitId));
+        }
+
+        if ($search !== '') {
+            $baseQuery->where(function ($query) use ($search) {
+                $query->where('name', 'ilike', "%{$search}%")
+                    ->orWhere('email', 'ilike', "%{$search}%");
+            });
+        }
+
+        $total = (clone $baseQuery)->count();
+        $withRole = (clone $baseQuery)->whereHas('roles')->count();
+        $paginator = (clone $baseQuery)->orderBy('name')->paginate($perPage);
+        $paginator->getCollection()->transform(function (User $u) {
+            return [
+                'id' => $u->id,
+                'name' => $u->name,
+                'email' => $u->email,
+                'is_active' => (bool) $u->is_active,
+                'roles' => $u->roles->pluck('name')->values()->all(),
+                'employee' => $u->employee,
+                'created_at' => $u->created_at,
+            ];
+        });
+
+        return [
+            'paginator' => $paginator,
+            'summary' => [
+                'total' => $total,
+                'with_role' => $withRole,
+            ],
+        ];
+    }
 }

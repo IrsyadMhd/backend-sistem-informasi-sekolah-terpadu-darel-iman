@@ -995,8 +995,8 @@ class RolePermissionSeeder extends Seeder
         $dashboardAccessMap = [
             'dashboard.kepala-sekolah.view' => ['Kepala Sekolah'],
             'dashboard.divisi-pendidikan.view' => ['Divisi Pendidikan', 'Kepala Bidang Pendidikan', 'Divisi Bahasa', 'Divisi Program Khusus'],
-            'dashboard.waka-kurikulum.view' => ['Waka Kurikulum', 'Wakil Kepala Sekolah', 'Divisi Kurikulum'],
-            'dashboard.waka-kesiswaan.view' => ['Waka Kesiswaan', 'Divisi Kesiswaan'],
+            'dashboard.waka-kurikulum.view' => ['Waka Kurikulum', 'Wakil Kurikulum', 'Wakil Kepala Sekolah', 'Divisi Kurikulum'],
+            'dashboard.waka-kesiswaan.view' => ['Waka Kesiswaan', 'Wakil Kesiswaan', 'Divisi Kesiswaan'],
             'dashboard.tata-usaha.view' => ['Tata Usaha'],
             'dashboard.operator.view' => ['Operator', 'Tata Usaha'],
             'dashboard.pemantauan.lihat' => ['Admin'],

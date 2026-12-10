@@ -28,6 +28,7 @@ class LmsPenilaianController extends Controller
             'subject_id',
             'semester_id',
             'status',
+            'is_passed',
             'with_trashed',
             'unit_pendidikan_id',
         ]);

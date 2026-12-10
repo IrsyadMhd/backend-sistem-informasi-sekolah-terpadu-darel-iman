@@ -27,6 +27,15 @@ class WakaKesiswaanDashboardController extends Controller
             ], 401);
         }
 
+        $isAuthorized = $user->is_superadmin
+            || $user->can('dashboard.waka-kesiswaan.view')
+            || \App\Support\RoleName::userHasAny($user, [
+                'super admin', 'admin', 'kepala sekolah', 'kepsek',
+                'divisi pendidikan', 'kepala bidang pendidikan', 'divisi kesiswaan',
+                'waka kesiswaan', 'wakil kesiswaan', 'wakil kepala sekolah',
+            ]);
+        abort_unless($isAuthorized, 403, 'Anda tidak memiliki izin Dashboard Waka Kesiswaan.');
+
         $data = $this->service->getDashboardOverview($user, $request->all());
 
         return response()->json([
