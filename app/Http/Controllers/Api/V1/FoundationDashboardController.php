@@ -25,12 +25,47 @@ class FoundationDashboardController extends Controller
     ) {}
 
     /**
+     * Kembalikan daftar unit ID terikat untuk user non-global/non-cross-unit, atau null jika bebas melihat semua unit.
+     */
+    private function resolveRestrictedUnitIds(Request $request): ?array
+    {
+        $user = $request->user();
+        if (! $user || $this->accessScope->hasCrossUnitScope($user)) {
+            return null;
+        }
+
+        return $this->accessScope->getAccessibleUnitIds($user);
+    }
+
+    /**
+     * Pastikan filter unit_id dari query (bila ada) berada dalam cakupan unit user.
+     */
+    private function resolveValidatedUnitFilters(Request $request): array
+    {
+        $restrictedIds = $this->resolveRestrictedUnitIds($request);
+        $requestedUnit = (string) $request->query('unit_id', 'all');
+
+        if ($requestedUnit !== '' && $requestedUnit !== 'all') {
+            $this->assertResourceUnitAccess($requestedUnit);
+        } elseif ($restrictedIds !== null && count($restrictedIds) === 1) {
+            $requestedUnit = (string) $restrictedIds[0];
+        }
+
+        return [
+            'unit_id' => $requestedUnit,
+            'unit_ids' => $restrictedIds,
+        ];
+    }
+
+    /**
      * Aggregated main overview for Foundation Dashboard.
      */
     public function index(Request $request): JsonResponse
     {
+        $unitScope = $this->resolveValidatedUnitFilters($request);
         $filters = [
-            'unit_id' => $request->query('unit_id', 'all'),
+            'unit_id' => $unitScope['unit_id'],
+            'unit_ids' => $unitScope['unit_ids'],
             'academic_year_id' => $request->query('academic_year_id'),
             'period' => $request->query('period', 'year'),
         ];
@@ -59,7 +94,14 @@ class FoundationDashboardController extends Controller
      */
     public function units(Request $request): JsonResponse
     {
-        $filters = $request->only(['unit_id', 'jenis_unit_id', 'status', 'search']);
+        $unitScope = $this->resolveValidatedUnitFilters($request);
+        $filters = array_merge(
+            $request->only(['jenis_unit_id', 'status', 'search']),
+            [
+                'unit_id' => $unitScope['unit_id'],
+                'unit_ids' => $unitScope['unit_ids'],
+            ]
+        );
         $data = $this->service->getUnitSummaries($filters);
 
         return response()->json([
@@ -302,12 +344,16 @@ class FoundationDashboardController extends Controller
      */
     public function newStudents(Request $request): JsonResponse
     {
+        $unitScope = $this->resolveValidatedUnitFilters($request);
         $query = Student::with(['educationUnit', 'kelas'])
             ->where(function ($q) {
                 $q->where('tahun_masuk', date('Y'))
                   ->orWhere('metadata->is_new_student', true);
             });
 
+        if ($unitScope['unit_ids'] !== null) {
+            $query->whereIn('unit_id', $unitScope['unit_ids']);
+        }
         if ($request->filled('unit_id') && $request->query('unit_id') !== 'all') {
             $query->where('unit_id', $request->query('unit_id'));
         }
@@ -323,9 +369,13 @@ class FoundationDashboardController extends Controller
      */
     public function studentMutations(Request $request): JsonResponse
     {
+        $unitScope = $this->resolveValidatedUnitFilters($request);
         $query = Student::with(['educationUnit', 'kelas'])
             ->whereNotNull('metadata->mutasi_type');
 
+        if ($unitScope['unit_ids'] !== null) {
+            $query->whereIn('unit_id', $unitScope['unit_ids']);
+        }
         if ($request->filled('unit_id') && $request->query('unit_id') !== 'all') {
             $query->where('unit_id', $request->query('unit_id'));
         }
@@ -345,9 +395,13 @@ class FoundationDashboardController extends Controller
      */
     public function graduations(Request $request): JsonResponse
     {
+        $unitScope = $this->resolveValidatedUnitFilters($request);
         $query = Student::with(['educationUnit', 'kelas'])
             ->where('is_active', false);
 
+        if ($unitScope['unit_ids'] !== null) {
+            $query->whereIn('unit_id', $unitScope['unit_ids']);
+        }
         if ($request->filled('unit_id') && $request->query('unit_id') !== 'all') {
             $query->where('unit_id', $request->query('unit_id'));
         }
@@ -363,12 +417,16 @@ class FoundationDashboardController extends Controller
      */
     public function alumni(Request $request): JsonResponse
     {
+        $unitScope = $this->resolveValidatedUnitFilters($request);
         $query = Student::with(['educationUnit'])
             ->where(function ($q) {
                 $q->where('is_active', false)
                   ->orWhere('metadata->is_alumni', true);
             });
 
+        if ($unitScope['unit_ids'] !== null) {
+            $query->whereIn('unit_id', $unitScope['unit_ids']);
+        }
         if ($request->filled('unit_id') && $request->query('unit_id') !== 'all') {
             $query->where('unit_id', $request->query('unit_id'));
         }
@@ -390,10 +448,12 @@ class FoundationDashboardController extends Controller
     public function information(Request $request): JsonResponse
     {
         $query = PengumumanSekolah::where('status_aktif', true);
+        $this->accessScope->scopeSchoolAnnouncements($query, $request->user(), true);
 
         if ($request->filled('search')) {
             $search = (string) $request->query('search');
-            $query->where('judul_pengumuman', 'like', "%{$search}%");
+            $likeOp = \Illuminate\Support\Facades\DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
+            $query->where('judul_pengumuman', $likeOp, "%{$search}%");
         }
 
         $perPage = (int) $request->query('per_page', 12);
@@ -407,8 +467,10 @@ class FoundationDashboardController extends Controller
      */
     public function reports(Request $request): JsonResponse
     {
+        $unitScope = $this->resolveValidatedUnitFilters($request);
         $filters = [
-            'unit_id' => $request->query('unit_id', 'all'),
+            'unit_id' => $unitScope['unit_id'],
+            'unit_ids' => $unitScope['unit_ids'],
             'academic_year_id' => $request->query('academic_year_id'),
             'period' => $request->query('period', 'year'),
         ];
@@ -439,7 +501,16 @@ class FoundationDashboardController extends Controller
      */
     public function parents(Request $request): JsonResponse
     {
-        $query = ParentModel::with(['students.educationUnit', 'studentsPivot.educationUnit']);
+        $restrictedUnitIds = $this->resolveRestrictedUnitIds($request);
+        $baseQuery = ParentModel::query()
+            ->when($restrictedUnitIds !== null, function ($q) use ($restrictedUnitIds) {
+                $q->where(function ($sub) use ($restrictedUnitIds) {
+                    $sub->whereHas('students', fn ($s) => $s->whereIn('unit_id', $restrictedUnitIds))
+                        ->orWhereHas('studentsPivot', fn ($s) => $s->whereIn('unit_id', $restrictedUnitIds));
+                });
+            });
+
+        $query = (clone $baseQuery)->with(['students.educationUnit', 'studentsPivot.educationUnit']);
 
         if ($request->filled('search')) {
             $search = (string) $request->query('search');
@@ -454,10 +525,13 @@ class FoundationDashboardController extends Controller
 
         $perPage = (int) $request->query('per_page', 15);
         $parents = $query->paginate($perPage);
-        $parents->through(function (ParentModel $parent) {
+        $parents->through(function (ParentModel $parent) use ($restrictedUnitIds) {
             $children = $parent->students
                 ->concat($parent->studentsPivot)
                 ->unique('id')
+                ->when($restrictedUnitIds !== null, fn ($c) => $c->filter(
+                    fn ($s) => in_array($s->unit_id ?? $s->education_unit_id, $restrictedUnitIds, true)
+                ))
                 ->values();
             $parent->setRelation('students', $children);
             $parent->unsetRelation('studentsPivot');
@@ -465,10 +539,10 @@ class FoundationDashboardController extends Controller
             return $parent;
         });
 
-        $totalParents = ParentModel::count();
-        $totalFather = ParentModel::whereNotNull('father_nik')->where('father_nik', '!=', '')->count();
-        $totalMother = ParentModel::whereNotNull('mother_nik')->where('mother_nik', '!=', '')->count();
-        $totalGuardian = ParentModel::whereNull('father_nik')->whereNull('mother_nik')->count();
+        $totalParents = (clone $baseQuery)->count();
+        $totalFather = (clone $baseQuery)->whereNotNull('father_nik')->where('father_nik', '!=', '')->count();
+        $totalMother = (clone $baseQuery)->whereNotNull('mother_nik')->where('mother_nik', '!=', '')->count();
+        $totalGuardian = (clone $baseQuery)->whereNull('father_nik')->whereNull('mother_nik')->count();
 
         return response()->json([
             'status' => 'success',
@@ -613,7 +687,7 @@ class FoundationDashboardController extends Controller
     protected function assertResourceUnitAccess(?string $unitId): void
     {
         $user = request()->user();
-        if (! $user || $this->accessScope->hasGlobalScope($user)) {
+        if (! $user || $this->accessScope->hasCrossUnitScope($user)) {
             return;
         }
 
@@ -745,11 +819,8 @@ class FoundationDashboardController extends Controller
      */
     public function structure(Request $request): JsonResponse
     {
-        $unitId = $request->query('unit_id', 'all');
-        if ($unitId && $unitId !== 'all') {
-            $this->assertResourceUnitAccess((string) $unitId);
-        }
-        $data = $this->service->getUnitStructure($unitId);
+        $unitScope = $this->resolveValidatedUnitFilters($request);
+        $data = $this->service->getUnitStructure($unitScope['unit_id'], $unitScope['unit_ids']);
 
         return response()->json([
             'status' => 'success',

@@ -26,6 +26,15 @@ class TujuanPembelajaranRepository implements TujuanPembelajaranRepositoryInterf
             });
         }
 
+        if (array_key_exists('allowed_unit_ids', $filters) && is_array($filters['allowed_unit_ids'])) {
+            $allowedUnitIds = array_values(array_filter($filters['allowed_unit_ids']));
+            if (empty($allowedUnitIds)) {
+                $query->whereRaw('1 = 0');
+            } else {
+                $query->whereHas('capaianPembelajaran', fn ($cp) => $cp->filter(['allowed_unit_ids' => $allowedUnitIds]));
+            }
+        }
+
         if (! empty($filters['cp_id'])) {
             $query->where('cp_id', $filters['cp_id']);
         }

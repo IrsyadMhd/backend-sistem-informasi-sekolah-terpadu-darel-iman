@@ -141,6 +141,21 @@ class CapaianPembelajaran extends Model
             });
         });
 
+        $query->when(array_key_exists('allowed_unit_ids', $filters) && is_array($filters['allowed_unit_ids']), function ($q) use ($filters) {
+            $allowedUnitIds = array_values(array_filter($filters['allowed_unit_ids']));
+            if (empty($allowedUnitIds)) {
+                $q->whereRaw('1 = 0');
+                return;
+            }
+            $hasCol = Schema::hasColumn('lms_capaian_pembelajaran', 'unit_pendidikan_id');
+            $q->where(function ($sub) use ($allowedUnitIds, $hasCol) {
+                if ($hasCol) {
+                    $sub->whereIn('unit_pendidikan_id', $allowedUnitIds);
+                }
+                $sub->orWhereHas('subject', fn ($sq) => $sq->whereIn('unit_pendidikan_id', $allowedUnitIds));
+            });
+        });
+
         $query->when($filters['unit_pendidikan_id'] ?? null, function ($q, $unitId) {
             if ($unitId !== '' && $unitId !== 'semua' && Schema::hasColumn('lms_capaian_pembelajaran', 'unit_pendidikan_id')) {
                 $q->where('unit_pendidikan_id', $unitId);

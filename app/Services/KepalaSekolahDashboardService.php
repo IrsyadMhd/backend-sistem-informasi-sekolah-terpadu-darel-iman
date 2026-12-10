@@ -424,8 +424,15 @@ class KepalaSekolahDashboardService
         ];
 
         // 3. Tables & Alerts
-        $recentAnnouncements = PengumumanSekolah::query()
-            ->where('status_aktif', true)
+        $recentAnnouncementsQuery = PengumumanSekolah::query()
+            ->where('status_aktif', true);
+        $this->accessScope->scopeSchoolAnnouncements(
+            $recentAnnouncementsQuery,
+            $user,
+            true,
+            $targetUnitId ? [(string) $targetUnitId] : null
+        );
+        $recentAnnouncements = $recentAnnouncementsQuery
             ->latest()
             ->limit(5)
             ->get()

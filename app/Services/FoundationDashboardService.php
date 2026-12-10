@@ -38,18 +38,34 @@ class FoundationDashboardService
     public function getDashboardOverview(array $filters = []): array
     {
         $unitKey   = $filters['unit_id'] ?? 'all';
+        $scopeKey  = ! empty($filters['unit_ids']) ? md5(json_encode(array_values((array) $filters['unit_ids']))) : 'global';
         $month     = now()->format('Y-m');
-        $cacheKey  = "foundation_dashboard:{$unitKey}:{$month}";
+        $cacheKey  = "foundation_dashboard:{$unitKey}:{$scopeKey}:{$month}";
         $cacheTtl  = 300; // 5 minutes — safe for KPI dashboards
 
         return Cache::remember($cacheKey, $cacheTtl, fn () => $this->computeDashboardOverview($filters));
     }
 
+    private function resolveScopedUnitIds(array $filters): ?array
+    {
+        if (! empty($filters['unit_ids']) && is_array($filters['unit_ids'])) {
+            return array_values(array_filter($filters['unit_ids']));
+        }
+
+        if (! empty($filters['unit_id']) && $filters['unit_id'] !== 'all') {
+            return [(string) $filters['unit_id']];
+        }
+
+        return null;
+    }
+
     private function computeDashboardOverview(array $filters = []): array
     {
+        $scopedUnitIds = $this->resolveScopedUnitIds($filters);
+
         $unitQuery = EducationUnit::query();
-        if (! empty($filters['unit_id']) && $filters['unit_id'] !== 'all') {
-            $unitQuery->where('id', $filters['unit_id']);
+        if ($scopedUnitIds !== null) {
+            $unitQuery->whereIn('id', $scopedUnitIds);
         }
 
         $activeUnits = $unitQuery->get();
@@ -59,14 +75,18 @@ class FoundationDashboardService
         $startOfMonth = now()->startOfMonth();
 
         // Unit Pendidikan & Growth
-        $totalUnits = EducationUnit::count();
-        $totalActiveUnits = EducationUnit::where('is_active', true)->count();
-        $growthUnit = EducationUnit::where('is_active', true)->where('created_at', '>=', $startOfMonth)->count();
+        $unitCountQuery = EducationUnit::query();
+        if ($scopedUnitIds !== null) {
+            $unitCountQuery->whereIn('id', $scopedUnitIds);
+        }
+        $totalUnits = (clone $unitCountQuery)->count();
+        $totalActiveUnits = (clone $unitCountQuery)->where('is_active', true)->count();
+        $growthUnit = (clone $unitCountQuery)->where('is_active', true)->where('created_at', '>=', $startOfMonth)->count();
 
         // Pegawai & Growth
         $employeeQuery = Employee::query();
-        if (! empty($filters['unit_id']) && $filters['unit_id'] !== 'all') {
-            $employeeQuery->where('unit_id', $filters['unit_id']);
+        if ($scopedUnitIds !== null) {
+            $employeeQuery->whereIn('unit_id', $scopedUnitIds);
         }
         $totalPegawai = (clone $employeeQuery)->count();
         $totalPegawaiAktif = (clone $employeeQuery)->where(function ($q) {
@@ -90,8 +110,8 @@ class FoundationDashboardService
 
         // Siswa & Growth
         $studentQuery = Student::query();
-        if (! empty($filters['unit_id']) && $filters['unit_id'] !== 'all') {
-            $studentQuery->where('unit_id', $filters['unit_id']);
+        if ($scopedUnitIds !== null) {
+            $studentQuery->whereIn('unit_id', $scopedUnitIds);
         }
         $totalSiswaAktif = (clone $studentQuery)->where('is_active', true)->count();
         $growthSiswa = (clone $studentQuery)->where('is_active', true)->where('created_at', '>=', $startOfMonth)->count();
@@ -125,21 +145,21 @@ class FoundationDashboardService
         })->count();
 
         // Orang Tua & Growth (scope ke unit terpilih bila filter aktif)
-        $totalOrtu = \App\Models\ParentModel::count();
-        $growthOrtu = \App\Models\ParentModel::where('created_at', '>=', $startOfMonth)->count();
-        if ($totalOrtu === 0) {
+        $parentBaseQuery = \App\Models\ParentModel::query()
+            ->when($scopedUnitIds !== null, function ($q) use ($scopedUnitIds) {
+                $q->whereHas('students', fn ($s) => $s->whereIn('unit_id', $scopedUnitIds));
+            });
+        $totalOrtu = (clone $parentBaseQuery)->count();
+        $growthOrtu = (clone $parentBaseQuery)->where('created_at', '>=', $startOfMonth)->count();
+        if ($totalOrtu === 0 && $scopedUnitIds === null) {
             $totalOrtu = \App\Models\User::whereHas('roles', fn ($r) => $r->whereIn('name', ['Orang Tua', 'Orangtua', 'Wali Murid']))->count();
             $growthOrtu = \App\Models\User::whereHas('roles', fn ($r) => $r->whereIn('name', ['Orang Tua', 'Orangtua', 'Wali Murid']))
                 ->where('created_at', '>=', $startOfMonth)->count();
         }
-        if (! empty($filters['unit_id']) && $filters['unit_id'] !== 'all') {
-            $totalOrtu = \App\Models\ParentModel::whereHas('students', fn ($q) => $q->where('unit_id', $filters['unit_id']))->count();
-            $growthOrtu = \App\Models\ParentModel::whereHas('students', fn ($q) => $q->where('unit_id', $filters['unit_id']))
-                ->where('created_at', '>=', $startOfMonth)->count();
-        }
 
         // Kelas & Growth
-        $kelasQuery = Kelas::query();
+        $kelasQuery = Kelas::query()
+            ->when($scopedUnitIds !== null, fn ($q) => $q->whereIn('unit_pendidikan_id', $scopedUnitIds));
         if ($activeYear) {
             $kelasQuery->where(function ($q) use ($activeYear) {
                 $q->where('tahun_ajaran_id', $activeYear->id)->orWhereNull('tahun_ajaran_id');
@@ -150,7 +170,8 @@ class FoundationDashboardService
 
         // Rombel & Growth
         $activeSemester = Semester::where('is_active', true)->first();
-        $rombelQuery = Kelas::query();
+        $rombelQuery = Kelas::query()
+            ->when($scopedUnitIds !== null, fn ($q) => $q->whereIn('unit_pendidikan_id', $scopedUnitIds));
         if ($activeYear) {
             $rombelQuery->where(function ($q) use ($activeYear) {
                 $q->where('tahun_ajaran_id', $activeYear->id)->orWhereNull('tahun_ajaran_id');
@@ -168,11 +189,16 @@ class FoundationDashboardService
         $growthRombel = (clone $rombelQuery)->where('created_at', '>=', $startOfMonth)->count();
 
         // Informasi Baru
-        $totalPengumuman = PengumumanSekolah::where('status_aktif', true)->count();
+        $pengumumanScope = app(AccessScopeService::class);
+        $totalPengumumanQuery = PengumumanSekolah::where('status_aktif', true);
+        if ($scopedUnitIds !== null) {
+            $pengumumanScope->scopeSchoolAnnouncements($totalPengumumanQuery, null, true, $scopedUnitIds);
+        }
+        $totalPengumuman = $totalPengumumanQuery->count();
 
         // 2. Chart Data: SDM Distribution per Unit
         $sdmDistribution = EducationUnit::query()
-            ->when(! empty($filters['unit_id']) && $filters['unit_id'] !== 'all', fn ($query) => $query->whereKey($filters['unit_id']))
+            ->when($scopedUnitIds !== null, fn ($query) => $query->whereIn('id', $scopedUnitIds))
             ->withCount([
             'employees as total_pegawai',
             'employees as total_guru' => function ($q) {
@@ -225,14 +251,16 @@ class FoundationDashboardService
         // 4. Prestasi Siswa Distribution (Dynamic from DB)
         //    `rekap_prestasi_siswas` tidak punya kolom `kategori`; kategori
         //    kanonik adalah `jenis_prestasi` (akademik / non_akademik).
-        $totalPrestasi = \App\Models\RekapPrestasiSiswa::count();
+        $prestasiBaseQuery = \App\Models\RekapPrestasiSiswa::query()
+            ->when($scopedUnitIds !== null, fn ($q) => $q->whereHas('siswa', fn ($s) => $s->whereIn('unit_id', $scopedUnitIds)));
+        $totalPrestasi = (clone $prestasiBaseQuery)->count();
         $akademikLike = DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
         $prestasiDistribution = [
-            ['name' => 'Akademik', 'value' => \App\Models\RekapPrestasiSiswa::where('jenis_prestasi', $akademikLike, '%akademik%')->count(), 'color' => '#10B981'],
+            ['name' => 'Akademik', 'value' => (clone $prestasiBaseQuery)->where('jenis_prestasi', $akademikLike, '%akademik%')->count(), 'color' => '#10B981'],
             ['name' => 'Tahfiz', 'value' => 0, 'color' => '#0284C7'],
             ['name' => 'Olahraga', 'value' => 0, 'color' => '#F59E0B'],
             ['name' => 'Seni', 'value' => 0, 'color' => '#8B5CF6'],
-            ['name' => 'Lainnya', 'value' => \App\Models\RekapPrestasiSiswa::where('jenis_prestasi', 'not '.$akademikLike, '%akademik%')->count(), 'color' => '#EF4444'],
+            ['name' => 'Lainnya', 'value' => (clone $prestasiBaseQuery)->where('jenis_prestasi', 'not '.$akademikLike, '%akademik%')->count(), 'color' => '#EF4444'],
         ];
         $sumPrestasiValues = array_sum(array_column($prestasiDistribution, 'value'));
         if ($sumPrestasiValues > 0) {
@@ -247,13 +275,17 @@ class FoundationDashboardService
         unset($pItem);
 
         // 5. Attendance & Academic Monitoring
-        $todayScans = \App\Models\AttendanceScanLog::whereDate('scanned_at', now())->count();
-        $todayLateScans = \App\Models\AttendanceScanLog::whereDate('scanned_at', now())->where('result_status', 'late')->count();
-        $todayAbsentScans = \App\Models\AttendanceScanLog::whereDate('scanned_at', now())->whereIn('result_status', ['absent', 'alpa'])->count();
+        $scanBaseQuery = \App\Models\AttendanceScanLog::whereDate('scanned_at', now())
+            ->when($scopedUnitIds !== null, fn ($q) => $q->whereHas('student', fn ($s) => $s->whereIn('unit_id', $scopedUnitIds)));
+        $todayScans = (clone $scanBaseQuery)->count();
+        $todayLateScans = (clone $scanBaseQuery)->where('result_status', 'late')->count();
+        $todayAbsentScans = (clone $scanBaseQuery)->whereIn('result_status', ['absent', 'alpa'])->count();
 
         // Kehadiran Guru: bersumber dari TeachingAttendance hari ini jika ada sesi terdaftar
-        $teacherSessionsTotal = \App\Models\TeachingAttendance::whereDate('attendance_date', now())->count();
-        $teacherSessionsPresent = \App\Models\TeachingAttendance::whereDate('attendance_date', now())
+        $teachingBaseQuery = \App\Models\TeachingAttendance::whereDate('attendance_date', now())
+            ->when($scopedUnitIds !== null, fn ($q) => $q->whereIn('education_unit_id', $scopedUnitIds));
+        $teacherSessionsTotal = (clone $teachingBaseQuery)->count();
+        $teacherSessionsPresent = (clone $teachingBaseQuery)
             ->whereIn('status', ['present', 'hadir', 'late', 'terlambat'])->count();
         $teacherAttendancePct = $teacherSessionsTotal > 0
             ? round(($teacherSessionsPresent / $teacherSessionsTotal) * 100)
@@ -263,9 +295,15 @@ class FoundationDashboardService
             ? max(0, min(100, round(($totalSiswaAktif - $todayAbsentScans) / $totalSiswaAktif * 100)))
             : null;
 
-        $totalGrades = \App\Models\StudentGrade::count();
-        $todayTahfizhLogs = \App\Models\TahfizhDailyLog::whereDate('record_date', now())->count();
-        $todayMutabaahHeaders = \App\Models\MutabaahDailyHeader::whereDate('activity_date', now())->count();
+        $totalGrades = \App\Models\StudentGrade::query()
+            ->when($scopedUnitIds !== null, fn ($q) => $q->whereHas('student', fn ($s) => $s->whereIn('unit_id', $scopedUnitIds)))
+            ->count();
+        $todayTahfizhLogs = \App\Models\TahfizhDailyLog::whereDate('record_date', now())
+            ->when($scopedUnitIds !== null, fn ($q) => $q->whereHas('student', fn ($s) => $s->whereIn('unit_id', $scopedUnitIds)))
+            ->count();
+        $todayMutabaahHeaders = \App\Models\MutabaahDailyHeader::whereDate('activity_date', now())
+            ->when($scopedUnitIds !== null, fn ($q) => $q->whereHas('student', fn ($s) => $s->whereIn('unit_id', $scopedUnitIds)))
+            ->count();
 
         $monitoringAkademik = [
             'kehadiran_guru' => $teacherAttendancePct,
@@ -284,7 +322,7 @@ class FoundationDashboardService
         ];
 
         // 6. Monitoring Ibadah — single aggregate query per category (avoid duplicate COUNTs)
-        $monitoringIbadah = $this->computeMonitoringIbadah();
+        $monitoringIbadah = $this->computeMonitoringIbadah($scopedUnitIds);
 
         // 7. Unit Rankings by active student count
         $unitSummaries = $this->getUnitSummaries($filters);
@@ -297,7 +335,11 @@ class FoundationDashboardService
         })->toArray();
 
         // 8. Agenda Yayasan & Recent Activities
-        $recentInformation = PengumumanSekolah::where('status_aktif', true)
+        $recentInfoQuery = PengumumanSekolah::where('status_aktif', true);
+        if ($scopedUnitIds !== null) {
+            $pengumumanScope->scopeSchoolAnnouncements($recentInfoQuery, null, true, $scopedUnitIds);
+        }
+        $recentInformation = $recentInfoQuery
             ->latest()
             ->take(5)
             ->get()
@@ -313,6 +355,7 @@ class FoundationDashboardService
             });
 
         $recentActivities = \App\Models\AttendanceScanLog::with(['student'])
+            ->when($scopedUnitIds !== null, fn ($q) => $q->whereHas('student', fn ($s) => $s->whereIn('unit_id', $scopedUnitIds)))
             ->latest()
             ->take(6)
             ->get()
@@ -389,7 +432,7 @@ class FoundationDashboardService
      * Compute monitoring ibadah percentages using single aggregate queries per category.
      * Eliminates the duplicate COUNT pattern: count(completed)/count(total) called twice each.
      */
-    private function computeMonitoringIbadah(): array
+    private function computeMonitoringIbadah(?array $scopedUnitIds = null): array
     {
         $categories = ['Shalat', 'Tilawah', 'Murajaah'];
         $result     = [];
@@ -401,6 +444,11 @@ class FoundationDashboardService
         $rows = DB::table('mutabaah_daily_details as d')
             ->join('mutabaah_agenda_items as a', 'a.id', '=', 'd.agenda_item_id')
             ->join('mutabaah_categories as c', 'c.id', '=', 'a.category_id')
+            ->when($scopedUnitIds !== null, function ($q) use ($scopedUnitIds) {
+                $q->join('mutabaah_daily_headers as mh', 'mh.id', '=', 'd.daily_header_id')
+                    ->join('students as st', 'st.id', '=', 'mh.student_id')
+                    ->whereIn('st.unit_id', $scopedUnitIds);
+            })
             ->whereIn('c.name', $categories)
             ->where('d.created_at', '>=', $startOfMonth)
             ->selectRaw("c.name as category_name,
@@ -420,9 +468,13 @@ class FoundationDashboardService
         }
 
         // Mutabaah header verified ratio (bulan berjalan)
-        $mRow = DB::table('mutabaah_daily_headers')
-            ->where('activity_date', '>=', now()->startOfMonth()->toDateString())
-            ->selectRaw('COUNT(*) as total, SUM(CASE WHEN status IN (\'verified\', \'finalized\') THEN 1 ELSE 0 END) as verified')
+        $mRow = DB::table('mutabaah_daily_headers as mh')
+            ->when($scopedUnitIds !== null, function ($q) use ($scopedUnitIds) {
+                $q->join('students as st', 'st.id', '=', 'mh.student_id')
+                    ->whereIn('st.unit_id', $scopedUnitIds);
+            })
+            ->where('mh.activity_date', '>=', now()->startOfMonth()->toDateString())
+            ->selectRaw('COUNT(*) as total, SUM(CASE WHEN mh.status IN (\'verified\', \'finalized\') THEN 1 ELSE 0 END) as verified')
             ->first();
         $mTotal = (int) ($mRow->total ?? 0);
         $mVerified = (int) ($mRow->verified ?? 0);
@@ -459,6 +511,7 @@ class FoundationDashboardService
                 'students as siswa_aktif_count' => fn ($q) => $q->where('is_active', true),
                 'classes as kelas_count',
             ])
+            ->when(! empty($filters['unit_ids']), fn ($q) => $q->whereIn('id', (array) $filters['unit_ids']))
             ->when(! empty($filters['unit_id']) && $filters['unit_id'] !== 'all', fn ($q) => $q->whereKey($filters['unit_id']))
             ->when(! empty($filters['jenis_unit_id']), fn ($q) => $q->where('jenis_unit_id', $filters['jenis_unit_id']))
             ->when(isset($filters['status']) && $filters['status'] !== 'all', fn ($q) => $q->where('is_active', $filters['status'] === 'aktif'))
@@ -594,18 +647,20 @@ class FoundationDashboardService
     /**
      * Get organizational structure for a given unit (or all units).
      */
-    public function getUnitStructure(?string $unitId = null): array
+    public function getUnitStructure(?string $unitId = null, ?array $scopedUnitIds = null): array
     {
         $query = Position::with([
             'unitSekolah',
             'atasanLangsung',
             'atasanPegawai',
-            'employees' => function ($q) use ($unitId) {
+            'employees' => function ($q) use ($unitId, $scopedUnitIds) {
                 $q->where(function ($sq) {
                     $sq->where('status', 'aktif')->orWhere('status', 'Aktif')->orWhereNull('status');
                 });
                 if (! empty($unitId) && $unitId !== 'all') {
                     $q->where('unit_id', $unitId);
+                } elseif ($scopedUnitIds !== null) {
+                    $q->whereIn('unit_id', $scopedUnitIds);
                 }
             },
         ])->where('is_active', true);
@@ -615,6 +670,11 @@ class FoundationDashboardService
                 $q->where('unit_sekolah_id', $unitId)
                   ->orWhereNull('unit_sekolah_id')
                   ->orWhere('satuan_kerja', 'Pengurus');
+            });
+        } elseif ($scopedUnitIds !== null) {
+            $query->where(function ($q) use ($scopedUnitIds) {
+                $q->whereIn('unit_sekolah_id', $scopedUnitIds)
+                  ->orWhereNull('unit_sekolah_id');
             });
         }
 
