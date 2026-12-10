@@ -20,23 +20,7 @@ class CapaianPembelajaranRepository implements CapaianPembelajaranRepositoryInte
 
     public function getDropdownOptions(array $filters = []): Collection
     {
-        $query = CapaianPembelajaran::query();
-
-        if (! empty($filters['unit_pendidikan_id']) && Schema::hasColumn('lms_capaian_pembelajaran', 'unit_pendidikan_id')) {
-            $query->where('unit_pendidikan_id', $filters['unit_pendidikan_id']);
-        }
-
-        if (! empty($filters['tahun_ajaran_id']) && Schema::hasColumn('lms_capaian_pembelajaran', 'tahun_ajaran_id')) {
-            $query->where('tahun_ajaran_id', $filters['tahun_ajaran_id']);
-        }
-
-        if (! empty($filters['kurikulum_id'])) {
-            $query->where('kurikulum_id', $filters['kurikulum_id']);
-        }
-
-        if (! empty($filters['mata_pelajaran_id'])) {
-            $query->where('mata_pelajaran_id', $filters['mata_pelajaran_id']);
-        }
+        $query = CapaianPembelajaran::query()->filter($filters);
 
         // Must be active
         $query->where('status', true);

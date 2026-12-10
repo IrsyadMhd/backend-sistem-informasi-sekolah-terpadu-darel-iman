@@ -147,13 +147,21 @@ class TujuanPembelajaranService
         return $this->tpRepository->restore($id);
     }
 
-    public function statistik(): array
+    public function statistik(?array $allowedUnitIds = null): array
     {
+        $cpBase = CapaianPembelajaran::query();
+        $tpBase = TujuanPembelajaran::query();
+
+        if (is_array($allowedUnitIds)) {
+            $cpBase->filter(['allowed_unit_ids' => $allowedUnitIds]);
+            $tpBase->whereHas('capaianPembelajaran', fn ($cp) => $cp->filter(['allowed_unit_ids' => $allowedUnitIds]));
+        }
+
         return [
-            'total_tp' => TujuanPembelajaran::count(),
-            'total_tp_aktif' => TujuanPembelajaran::where('status', true)->count(),
-            'total_cp' => CapaianPembelajaran::count(),
-            'cp_ber_tp' => CapaianPembelajaran::has('tujuanPembelajaran')->count(),
+            'total_tp' => (clone $tpBase)->count(),
+            'total_tp_aktif' => (clone $tpBase)->where('status', true)->count(),
+            'total_cp' => (clone $cpBase)->count(),
+            'cp_ber_tp' => (clone $cpBase)->has('tujuanPembelajaran')->count(),
         ];
     }
 }

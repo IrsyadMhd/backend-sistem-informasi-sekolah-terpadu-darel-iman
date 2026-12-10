@@ -7,6 +7,8 @@ use App\Http\Requests\StoreTujuanPembelajaranRequest;
 use App\Http\Requests\UpdateTujuanPembelajaranRequest;
 use App\Http\Resources\TujuanPembelajaranResource;
 use App\Models\CapaianPembelajaran;
+use App\Models\TujuanPembelajaran;
+use App\Services\AccessScopeService;
 use App\Services\TujuanPembelajaranService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -15,12 +17,34 @@ use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 class TujuanPembelajaranController extends Controller
 {
     public function __construct(
-        protected TujuanPembelajaranService $tpService
+        protected TujuanPembelajaranService $tpService,
+        protected AccessScopeService $accessScope
     ) {}
+
+    private function assertTpUnitAccess(Request $request, ?TujuanPembelajaran $tp): void
+    {
+        $allowedUnitIds = $this->accessScope->resolveCurriculumUnitScope($request->user());
+        if ($allowedUnitIds === null || ! $tp) {
+            return;
+        }
+
+        $cp = $tp->capaianPembelajaran;
+        $unitId = $cp?->unit_pendidikan_id ?? $cp?->subject?->unit_pendidikan_id;
+        abort_unless(
+            $unitId && in_array((string) $unitId, $allowedUnitIds, true),
+            403,
+            'Akses ditolak: Tujuan Pembelajaran berada di luar unit pendidikan Anda.'
+        );
+    }
 
     public function index(Request $request): AnonymousResourceCollection
     {
         $filters = $request->only(['search', 'cp_id', 'status', 'dengan_sampah']);
+        $allowedUnitIds = $this->accessScope->resolveCurriculumUnitScope($request->user());
+        if ($allowedUnitIds !== null) {
+            $filters['allowed_unit_ids'] = $allowedUnitIds;
+        }
+
         $perPage = (int) $request->get('per_page', 15);
         $orderBy = $request->get('order_by', 'urutan');
         $orderDir = $request->get('order_dir', 'asc');
@@ -32,7 +56,19 @@ class TujuanPembelajaranController extends Controller
 
     public function store(StoreTujuanPembelajaranRequest $request): JsonResponse
     {
-        $tp = $this->tpService->simpan($request->validated());
+        $validated = $request->validated();
+        $allowedUnitIds = $this->accessScope->resolveCurriculumUnitScope($request->user());
+        if ($allowedUnitIds !== null && ! empty($validated['cp_id'])) {
+            $cp = CapaianPembelajaran::with('subject')->find($validated['cp_id']);
+            $unitId = $cp?->unit_pendidikan_id ?? $cp?->subject?->unit_pendidikan_id;
+            abort_unless(
+                ! $cp || ($unitId && in_array((string) $unitId, $allowedUnitIds, true)),
+                403,
+                'Akses ditolak: Tidak dapat menambah Tujuan Pembelajaran untuk unit lain.'
+            );
+        }
+
+        $tp = $this->tpService->simpan($validated);
 
         return response()->json([
             'success' => true,
@@ -41,7 +77,7 @@ class TujuanPembelajaranController extends Controller
         ], 201);
     }
 
-    public function show(string $id): JsonResponse
+    public function show(Request $request, string $id): JsonResponse
     {
         $tp = $this->tpService->cariBerdasarkanId($id, true);
 
@@ -52,6 +88,8 @@ class TujuanPembelajaranController extends Controller
             ], 404);
         }
 
+        $this->assertTpUnitAccess($request, $tp);
+
         return response()->json([
             'success' => true,
             'data' => new TujuanPembelajaranResource($tp),
@@ -60,14 +98,17 @@ class TujuanPembelajaranController extends Controller
 
     public function update(UpdateTujuanPembelajaranRequest $request, string $id): JsonResponse
     {
-        $tp = $this->tpService->ubah($id, $request->validated());
-
-        if (! $tp) {
+        $existing = $this->tpService->cariBerdasarkanId($id);
+        if (! $existing) {
             return response()->json([
                 'success' => false,
                 'message' => 'Tujuan Pembelajaran tidak ditemukan.',
             ], 404);
         }
+
+        $this->assertTpUnitAccess($request, $existing);
+
+        $tp = $this->tpService->ubah($id, $request->validated());
 
         return response()->json([
             'success' => true,
@@ -76,16 +117,18 @@ class TujuanPembelajaranController extends Controller
         ]);
     }
 
-    public function destroy(string $id): JsonResponse
+    public function destroy(Request $request, string $id): JsonResponse
     {
-        $success = $this->tpService->hapus($id);
-
-        if (! $success) {
+        $existing = $this->tpService->cariBerdasarkanId($id);
+        if (! $existing) {
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal menghapus Tujuan Pembelajaran.',
             ], 404);
         }
+
+        $this->assertTpUnitAccess($request, $existing);
+        $this->tpService->hapus($id);
 
         return response()->json([
             'success' => true,
@@ -93,16 +136,18 @@ class TujuanPembelajaranController extends Controller
         ]);
     }
 
-    public function restore(string $id): JsonResponse
+    public function restore(Request $request, string $id): JsonResponse
     {
-        $success = $this->tpService->pulihkan($id);
-
-        if (! $success) {
+        $existing = $this->tpService->cariBerdasarkanId($id, true);
+        if (! $existing) {
             return response()->json([
                 'success' => false,
                 'message' => 'Gagal memulihkan Tujuan Pembelajaran.',
             ], 404);
         }
+
+        $this->assertTpUnitAccess($request, $existing);
+        $this->tpService->pulihkan($id);
 
         return response()->json([
             'success' => true,
@@ -118,6 +163,14 @@ class TujuanPembelajaranController extends Controller
             'kurikulum_id',
             'mata_pelajaran_id',
         ]);
+        $allowedUnitIds = $this->accessScope->resolveCurriculumUnitScope($request->user());
+        if ($allowedUnitIds !== null) {
+            $requestedUnit = (string) ($filters['unit_pendidikan_id'] ?? '');
+            if ($requestedUnit !== '' && ! in_array($requestedUnit, ['semua', 'all'], true)) {
+                abort_unless(in_array($requestedUnit, $allowedUnitIds, true), 403, 'Akses ditolak: Unit pendidikan di luar cakupan Anda.');
+            }
+            $filters['allowed_unit_ids'] = $allowedUnitIds;
+        }
 
         $cps = CapaianPembelajaran::with(['subject', 'kurikulum'])
             ->filter($filters)
@@ -138,11 +191,13 @@ class TujuanPembelajaranController extends Controller
         ]);
     }
 
-    public function stats(): JsonResponse
+    public function stats(Request $request): JsonResponse
     {
+        $allowedUnitIds = $this->accessScope->resolveCurriculumUnitScope($request->user());
+
         return response()->json([
             'success' => true,
-            'data' => $this->tpService->statistik(),
+            'data' => $this->tpService->statistik($allowedUnitIds),
         ]);
     }
 }

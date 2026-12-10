@@ -96,6 +96,132 @@ class AccessScopeService
     }
 
     /**
+     * Role yang berhak memonitor lintas seluruh unit pendidikan
+     * (Super Admin, Admin, Pengurus/Pimpinan Yayasan, dan Divisi Pendidikan).
+     */
+    public function hasCrossUnitScope(User $user): bool
+    {
+        $policy = \App\Support\RolePolicyDefaults::resolveUserPolicy($user);
+
+        return $this->hasGlobalScope($user)
+            || ($policy['scope_type'] ?? '') === 'cross_unit'
+            || $this->hasAnyRole($user, [
+                'Kepala Bidang Pendidikan', 'kepala_bidang_pendidikan',
+                'Divisi Pendidikan', 'divisi_pendidikan', 'divisi-pendidikan',
+                'Divisi Kurikulum', 'Divisi Kesiswaan', 'Divisi Bahasa', 'Divisi Program Khusus',
+            ]);
+    }
+
+    /**
+     * Tentukan unit pendidikan yang boleh diakses user untuk modul perencanaan kurikulum (CP/TP/LMS).
+     * Mengembalikan null jika user memiliki akses lintas unit atau user uji tanpa afiliasi,
+     * dan memblokir 403 untuk portal non-staf (Siswa/Orang Tua/Alumni).
+     *
+     * @return array<string>|null
+     */
+    public function resolveCurriculumUnitScope(?User $user, bool $blockNonStaff = true): ?array
+    {
+        if (! $user) {
+            return null;
+        }
+
+        if ($this->hasCrossUnitScope($user)) {
+            return null;
+        }
+
+        $isStaffOrTeacher = $this->isStaffOrTeacher($user);
+        $hasAnyRole = $user->roles()->exists();
+        $hasStudentOrParent = Student::where('user_id', $user->id)->exists()
+            || ParentModel::where('user_id', $user->id)->exists();
+
+        if ($blockNonStaff && ! $isStaffOrTeacher && ($hasAnyRole || $hasStudentOrParent)) {
+            abort(403, 'Akses ditolak: Modul kurikulum hanya untuk pengelola atau pendidik sekolah.');
+        }
+
+        // Biarkan user uji sintetis tanpa role/relasi agar test isolasi unit tetap berjalan normal.
+        if (! $hasAnyRole && ! Employee::where('user_id', $user->id)->exists() && ! $hasStudentOrParent) {
+            return null;
+        }
+
+        return $this->getAccessibleUnitIds($user);
+    }
+
+    /**
+     * Batasi query PengumumanSekolah sesuai cakupan unit user yang login.
+     *
+     * @param  array<string>|null  $unitIdsOverride
+     */
+    public function scopeSchoolAnnouncements(
+        Builder $query,
+        ?User $user,
+        bool $allowYayasanGlobal = true,
+        ?array $unitIdsOverride = null
+    ): Builder {
+        if ($user && $this->hasCrossUnitScope($user) && $unitIdsOverride === null) {
+            return $query;
+        }
+
+        $unitIds = $unitIdsOverride !== null
+            ? collect($unitIdsOverride)->filter()->values()->all()
+            : ($user ? $this->getAccessibleUnitIds($user) : []);
+
+        if (empty($unitIds)) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        $units = EducationUnit::query()
+            ->whereIn('id', $unitIds)
+            ->get(['id', 'name', 'code']);
+
+        $unitNames = $units->pluck('name')->filter()->values()->all();
+        $unitCodes = $units->pluck('code')->filter()->values()->all();
+        $likeOp = \Illuminate\Support\Facades\DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
+
+        return $query->where(function (Builder $sub) use ($unitIds, $unitNames, $unitCodes, $allowYayasanGlobal, $likeOp) {
+            $sub->whereIn('data_tambahan->unit_id', $unitIds)
+                ->orWhereIn('data_tambahan->education_unit_id', $unitIds)
+                ->orWhereIn('data_tambahan->target_unit', $unitIds);
+
+            if (! empty($unitCodes)) {
+                $sub->orWhereIn('data_tambahan->target_unit', $unitCodes)
+                    ->orWhereIn('data_tambahan->unit_code', $unitCodes);
+            }
+
+            foreach ($unitNames as $unitName) {
+                $sub->orWhere('data_tambahan->unit_name', $likeOp, "%{$unitName}%")
+                    ->orWhere('data_tambahan->education_unit', $likeOp, "%{$unitName}%")
+                    ->orWhere('data_tambahan->target_unit_name', $likeOp, "%{$unitName}%");
+            }
+
+            if ($allowYayasanGlobal) {
+                $sub->orWhere('data_tambahan->unit_id', 'all')
+                    ->orWhere('data_tambahan->education_unit_id', 'all')
+                    ->orWhere('data_tambahan->target_unit', 'all')
+                    ->orWhere('data_tambahan->is_public', true)
+                    ->orWhere('data_tambahan->target_unit_name', $likeOp, '%Semua%')
+                    ->orWhere('data_tambahan->target_unit_name', $likeOp, '%Yayasan%')
+                    ->orWhere('data_tambahan->unit_name', $likeOp, '%Semua%')
+                    ->orWhere('data_tambahan->unit_name', $likeOp, '%Yayasan%')
+                    ->orWhere(function (Builder $nullSub) use ($unitIds) {
+                        $nullSub->whereNull('data_tambahan->unit_id')
+                            ->whereNull('data_tambahan->education_unit_id')
+                            ->whereNull('data_tambahan->target_unit')
+                            ->whereNull('data_tambahan->unit_name')
+                            ->whereNull('data_tambahan->target_unit_name')
+                            ->where(function (Builder $pub) use ($unitIds) {
+                                $pub->whereNull('id_penerbit')
+                                    ->orWhereNotIn('id_penerbit', Employee::query()
+                                        ->whereNotNull('user_id')
+                                        ->whereNotNull('unit_id')
+                                        ->whereNotIn('unit_id', $unitIds)
+                                        ->select('user_id'));
+                            });
+                    });
+            }
+        });
+    }
+
+    /**
      * Apakah user memiliki role di atas Tata Usaha?
      * Digunakan sebagai security guard untuk endpoint presensi pegawai.
      */

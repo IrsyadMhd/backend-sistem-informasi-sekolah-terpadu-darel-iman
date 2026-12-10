@@ -95,12 +95,17 @@ class CapaianPembelajaranService
         return $this->cpRepository->restore($id);
     }
 
-    public function statistik(): array
+    public function statistik(?array $allowedUnitIds = null): array
     {
+        $baseQuery = CapaianPembelajaran::query();
+        if (is_array($allowedUnitIds)) {
+            $baseQuery->filter(['allowed_unit_ids' => $allowedUnitIds]);
+        }
+
         return [
-            'total_cp' => CapaianPembelajaran::count(),
-            'total_cp_aktif' => CapaianPembelajaran::where('status', true)->count(),
-            'total_cp_nonaktif' => CapaianPembelajaran::where('status', false)->count(),
+            'total_cp' => (clone $baseQuery)->count(),
+            'total_cp_aktif' => (clone $baseQuery)->where('status', true)->count(),
+            'total_cp_nonaktif' => (clone $baseQuery)->where('status', false)->count(),
         ];
     }
 
