@@ -462,10 +462,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/vocabulary/submissions', [VocabularyController::class, 'submissions']);
     Route::post('/vocabulary/submissions', [VocabularyController::class, 'storeSubmission']);
     foreach (['dashboard', 'v1/dashboard'] as $dashPrefix) {
-        Route::get("/{$dashPrefix}/waka-kurikulum", [WakaKurikulumDashboardController::class, 'index'])
-            ->middleware('can:dashboard.waka-kurikulum.view');
-        Route::get("/{$dashPrefix}/waka-kesiswaan", [WakaKesiswaanDashboardController::class, 'index'])
-            ->middleware('can:dashboard.waka-kesiswaan.view');
+        Route::get("/{$dashPrefix}/waka-kurikulum", [WakaKurikulumDashboardController::class, 'index']);
+        Route::get("/{$dashPrefix}/waka-kesiswaan", [WakaKesiswaanDashboardController::class, 'index']);
         Route::get("/{$dashPrefix}/tata-usaha", [TataUsahaDashboardController::class, 'index'])
             ->middleware('can:dashboard.tata-usaha.view');
         Route::get("/{$dashPrefix}/tata-usaha/kpi/{type}", [TataUsahaDashboardController::class, 'kpiDetail'])
@@ -478,13 +476,15 @@ Route::middleware('auth:sanctum')->group(function () {
             ->middleware('can:dashboard.guru-bk.view');
         Route::get("/{$dashPrefix}/operator", [OperatorDashboardController::class, 'index'])
             ->middleware('can:dashboard.operator.view');
+        Route::get("/{$dashPrefix}/operator/users", [OperatorDashboardController::class, 'users'])
+            ->middleware('can:dashboard.operator.view');
         Route::get("/{$dashPrefix}/musyrif", [MusyrifModuleController::class, 'dashboard']);
     }
     Route::get('/dashboard-v1', DashboardController::class)
         ->middleware('can:dashboard.view');
 
     Route::prefix('dashboard-pemantauan')->group(function () {
-        Route::middleware('can:dashboard.pemantauan.lihat')->group(function () {
+        Route::middleware('permission:dashboard.pemantauan.lihat|dashboard.kepala-sekolah.view|dashboard.divisi-pendidikan.view|dashboard.waka-kurikulum.view|dashboard.waka-kesiswaan.view|dashboard.tata-usaha.view|dashboard.operator.view|kesiswaan.rekap_prestasi')->group(function () {
             Route::get('/ringkasan', [DashboardPemantauanController::class, 'ringkasan']);
             Route::get('/pemantauan-divisi', [DashboardPemantauanController::class, 'daftarPemantauanDivisi']);
             Route::get('/pemantauan-divisi/{id}', [DashboardPemantauanController::class, 'detailPemantauanDivisi']);
@@ -711,9 +711,9 @@ Route::middleware('auth:sanctum')->group(function () {
 
         // Subjects (Mata Pelajaran)
         Route::get('/subjects/dropdown', [SubjectController::class, 'dropdown'])
-            ->middleware('permission:academic.subject.view|master.view|sistem.master_data');
+            ->middleware('permission:academic.subject.view|academic.view|academic.curriculum.view|dashboard.waka-kurikulum.view|dashboard.waka-kesiswaan.view|master.view|sistem.master_data');
         Route::get('/subjects/stats', [SubjectController::class, 'stats'])
-            ->middleware('permission:academic.subject.view|master.view|sistem.master_data');
+            ->middleware('permission:academic.subject.view|academic.view|academic.curriculum.view|dashboard.waka-kurikulum.view|dashboard.waka-kesiswaan.view|master.view|sistem.master_data');
         Route::post('/subjects/bulk-status', [SubjectController::class, 'bulkStatus'])
             ->middleware('permission:academic.subject.update|sistem.master_data');
         Route::post('/subjects/bulk-delete', [SubjectController::class, 'bulkDelete'])
@@ -727,7 +727,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/subjects/{id}/restore', [SubjectController::class, 'restore'])
             ->middleware('permission:academic.subject.update|sistem.master_data');
         Route::apiResource('subjects', SubjectController::class)->only(['index', 'show'])
-            ->middleware('permission:academic.subject.view|master.view|sistem.master_data');
+            ->middleware('permission:academic.subject.view|academic.view|academic.curriculum.view|dashboard.waka-kurikulum.view|dashboard.waka-kesiswaan.view|master.view|sistem.master_data');
         Route::apiResource('subjects', SubjectController::class)->only(['store'])
             ->middleware('permission:academic.subject.create|sistem.master_data');
         Route::apiResource('subjects', SubjectController::class)->only(['update'])
@@ -737,9 +737,9 @@ Route::middleware('auth:sanctum')->group(function () {
 
         // Tahun Ajaran (Academic Year)
         Route::get('/tahun-ajaran/dropdown', [TahunAjaranController::class, 'dropdown'])
-            ->middleware('permission:master.view|sistem.master_data');
+            ->middleware('permission:master.view|sistem.master_data|academic.view|academic.curriculum.view|dashboard.waka-kurikulum.view|dashboard.waka-kesiswaan.view|dashboard.kepala-sekolah.view|dashboard.tata-usaha.view|dashboard.operator.view|dashboard.guru.view|teacher.workspace.view');
         Route::get('/tahun-ajaran/stats', [TahunAjaranController::class, 'stats'])
-            ->middleware('permission:master.view|sistem.master_data');
+            ->middleware('permission:master.view|sistem.master_data|academic.view|academic.curriculum.view|dashboard.waka-kurikulum.view');
         Route::get('/tahun-ajaran/export', [TahunAjaranController::class, 'export'])
             ->middleware('permission:master.view|report.export|sistem.master_data');
         Route::post('/tahun-ajaran/import', [TahunAjaranController::class, 'import'])
@@ -751,7 +751,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/tahun-ajaran/{id}/restore', [TahunAjaranController::class, 'restore'])
             ->middleware('permission:master.update|sistem.master_data');
         Route::apiResource('tahun-ajaran', TahunAjaranController::class)->only(['index', 'show'])
-            ->middleware('permission:master.view|sistem.master_data');
+            ->middleware('permission:master.view|sistem.master_data|academic.view|academic.curriculum.view|dashboard.waka-kurikulum.view|dashboard.waka-kesiswaan.view|dashboard.kepala-sekolah.view|dashboard.tata-usaha.view|dashboard.operator.view|dashboard.guru.view|teacher.workspace.view');
         Route::apiResource('tahun-ajaran', TahunAjaranController::class)->only(['store'])
             ->middleware('permission:master.create|sistem.master_data');
         Route::apiResource('tahun-ajaran', TahunAjaranController::class)->only(['update'])

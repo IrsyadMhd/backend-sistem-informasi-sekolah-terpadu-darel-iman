@@ -975,7 +975,16 @@ class DashboardPemantauanController extends Controller
             abort(401, 'Unauthenticated.');
         }
 
-        if ($user->hasAnyRole(['Super Admin', 'Kepala Sekolah', 'Divisi Pendidikan', 'Yayasan', 'Admin'])) {
+        if ($user->hasAnyRole([
+            'Super Admin', 'Kepala Sekolah', 'Divisi Pendidikan', 'Yayasan', 'Admin',
+            'Waka Kurikulum', 'Wakil Kurikulum', 'waka_kurikulum',
+            'Waka Kesiswaan', 'Wakil Kesiswaan', 'waka_kesiswaan',
+            'Wakil Kepala Sekolah', 'Tata Usaha', 'TU', 'Operator',
+        ])) {
+            return;
+        }
+
+        if (! $butuhKelola && $user->can('kesiswaan.rekap_prestasi')) {
             return;
         }
 

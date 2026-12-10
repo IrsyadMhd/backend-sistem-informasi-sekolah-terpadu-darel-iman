@@ -59,6 +59,31 @@ class FoundationDashboardService
         return null;
     }
 
+    private function applyCanonicalTeacherScope($query)
+    {
+        $likeOp = DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
+
+        return $query->where(function ($teacher) use ($likeOp) {
+            $teacher
+                ->whereHas('teacherBridge')
+                ->orWhereHas('teachings', fn ($teaching) => $teaching->where('aktif', true))
+                ->orWhere('status_pegawai', $likeOp, '%Guru%')
+                ->orWhereHas('position', function ($position) use ($likeOp) {
+                    $position
+                        ->whereIn('level_jabatan', [8, 9])
+                        ->orWhere('name', $likeOp, '%Guru%')
+                        ->orWhere('name', $likeOp, '%Pendidik%');
+                });
+        });
+    }
+
+    private function applyActiveEmployeeScope($query)
+    {
+        return $query->where(function ($q) {
+            $q->whereRaw("LOWER(COALESCE(status, 'aktif')) IN ('aktif', 'active')");
+        });
+    }
+
     private function computeDashboardOverview(array $filters = []): array
     {
         $scopedUnitIds = $this->resolveScopedUnitIds($filters);
@@ -89,20 +114,11 @@ class FoundationDashboardService
             $employeeQuery->whereIn('unit_id', $scopedUnitIds);
         }
         $totalPegawai = (clone $employeeQuery)->count();
-        $totalPegawaiAktif = (clone $employeeQuery)->where(function ($q) {
-            $q->where('status', 'aktif')->orWhere('status', 'Active')->orWhereNull('status');
-        })->count();
-        $growthPegawai = (clone $employeeQuery)->where(function ($q) {
-            $q->where('status', 'aktif')->orWhere('status', 'Active')->orWhereNull('status');
-        })->where('created_at', '>=', $startOfMonth)->count();
+        $totalPegawaiAktif = $this->applyActiveEmployeeScope(clone $employeeQuery)->count();
+        $growthPegawai = $this->applyActiveEmployeeScope(clone $employeeQuery)->where('created_at', '>=', $startOfMonth)->count();
 
-        // Guru vs Tendik & Growth (Strictly aligned with Super Admin standard)
-        $guruQuery = (clone $employeeQuery)->where(function ($q) {
-            $q->where('status_pegawai', 'like', '%Guru%')
-              ->orWhereHas('position', function ($p) {
-                  $p->where('name', 'like', '%Guru%');
-              });
-        });
+        // Guru vs Tendik & Growth (Canonical teacher scope aligned with Super Admin & Unit Summaries)
+        $guruQuery = $this->applyCanonicalTeacherScope(clone $employeeQuery);
         $totalGuru = (clone $guruQuery)->count();
         $growthGuru = (clone $guruQuery)->where('created_at', '>=', $startOfMonth)->count();
 
@@ -202,16 +218,7 @@ class FoundationDashboardService
             ->withCount([
             'employees as total_pegawai',
             'employees as total_guru' => function ($q) {
-                $like = DB::getDriverName() === 'pgsql' ? 'ILIKE' : 'LIKE';
-                $q->where(function ($sq) use ($like) {
-                    $sq->whereHas('teacher')
-                      ->orWhereHas('teachings')
-                      ->orWhereHas('position', function ($p) use ($like) {
-                          $p->where('name', $like, '%Guru%')
-                            ->orWhere('name', $like, '%Pendidik%')
-                            ->orWhereIn('level_jabatan', [8, 9]);
-                      });
-                });
+                $this->applyCanonicalTeacherScope($q);
             },
         ])->get()->map(function ($unit) {
             return [
@@ -499,14 +506,7 @@ class FoundationDashboardService
             ->withCount([
                 'employees as pegawai_count',
                 'employees as guru_count' => function ($q) {
-                    $like = DB::getDriverName() === 'pgsql' ? 'ILIKE' : 'LIKE';
-                    $q->where(function ($sq) use ($like) {
-                        $sq->whereHas('teacher')
-                          ->orWhereHas('teachings')
-                          ->orWhereHas('position', fn ($p) => $p->where('name', $like, '%Guru%')
-                              ->orWhere('name', $like, '%Pendidik%')
-                              ->orWhereIn('level_jabatan', [8, 9]));
-                    });
+                    $this->applyCanonicalTeacherScope($q);
                 },
                 'students as siswa_aktif_count' => fn ($q) => $q->where('is_active', true),
                 'classes as kelas_count',

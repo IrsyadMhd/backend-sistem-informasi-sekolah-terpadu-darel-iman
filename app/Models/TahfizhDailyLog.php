@@ -156,10 +156,15 @@ class TahfizhDailyLog extends Model
             }
         }
 
+        if ($this->relationLoaded('employee') && $this->employee?->nama_lengkap) {
+            return $this->employee->nama_lengkap;
+        }
+
         if ($this->relationLoaded('teacherUser') && $this->teacherUser?->name) {
             return $this->teacherUser->name;
         }
 
+        return $this->signature_teacher ?? null;
         return null;
     }
 

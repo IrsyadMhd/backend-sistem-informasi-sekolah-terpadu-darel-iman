@@ -20,7 +20,12 @@ class StudentRepository implements StudentRepositoryInterface
     ): LengthAwarePaginator
     {
         return Student::query()
-            ->with(['kelas:id,nama_kelas,tingkat,unit_pendidikan_id', 'educationUnit:id,name,metadata'])
+            ->with([
+                'kelas:id,nama_kelas,tingkat,unit_pendidikan_id',
+                'educationUnit:id,name,metadata',
+                'parent:id,full_name,phone',
+                'parentsPivot:id,full_name,phone',
+            ])
             ->when(! $canAccessAllUnits, function ($query) use ($unitId) {
                 $query->when(
                     $unitId,

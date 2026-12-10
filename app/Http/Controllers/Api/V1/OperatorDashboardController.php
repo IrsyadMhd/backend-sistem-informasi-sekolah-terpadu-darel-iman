@@ -35,4 +35,24 @@ class OperatorDashboardController extends Controller
             'data' => $data,
         ]);
     }
+
+    public function users(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        if (! $user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthorized access.',
+            ], 401);
+        }
+
+        $result = $this->service->getUnitUsers($user, $request->all());
+
+        return response()->json([
+            'success' => true,
+            'data' => $result['paginator'],
+            'summary' => $result['summary'],
+        ]);
+    }
 }

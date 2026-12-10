@@ -32,7 +32,7 @@ class ScheduleController extends Controller
     {
         $this->authorizeView($request->user());
         $query = $this->scopedQuery($request->user())->with([
-            'kelas',       // tbl_kelas (primer)
+            'kelas.unitPendidikan:id,name,code',
             'schoolClass', // classes (legacy)
             'employee',    // employees (primer)
             'employees',   // multi-guru (utama + pendamping)
@@ -146,11 +146,11 @@ class ScheduleController extends Controller
             ->pluck('s1.id')
             ->toArray();
 
+        $statsQuery = clone $query;
+
         if ($request->boolean('conflict_only') || $request->boolean('hanya_bentrok')) {
             $query->whereIn('class_schedules.id', $bentrokScheduleIds);
         }
-
-        $statsQuery = clone $query;
 
         if ($request->filled('day_of_week')) {
             $query->where('day_of_week', (int) $request->query('day_of_week'));

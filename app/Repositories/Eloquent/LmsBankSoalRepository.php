@@ -252,8 +252,8 @@ class LmsBankSoalRepository implements LmsBankSoalRepositoryInterface
         }
 
         $totalSoal = (clone $query)->count();
-        $totalPg = (clone $query)->where('tipe_soal', 'pg')->count();
-        $totalEsai = (clone $query)->where('tipe_soal', 'esai')->count();
+        $totalPg = (clone $query)->whereIn('tipe_soal', ['pg', 'pilihan_ganda'])->count();
+        $totalEsai = (clone $query)->whereIn('tipe_soal', ['esai', 'essay'])->count();
         $totalBenarSalah = (clone $query)->where('tipe_soal', 'benar_salah')->count();
         $totalMenjodohkan = (clone $query)->where('tipe_soal', 'menjodohkan')->count();
         $totalAktif = (clone $query)->where('status', true)->count();

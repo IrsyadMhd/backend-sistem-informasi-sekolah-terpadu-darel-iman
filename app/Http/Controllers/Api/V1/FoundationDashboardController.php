@@ -124,12 +124,31 @@ class FoundationDashboardController extends Controller
         ]);
     }
 
+    private function applyCanonicalTeacherScope($query, bool $negate = false)
+    {
+        $likeOp = \Illuminate\Support\Facades\DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
+        $method = $negate ? 'whereNot' : 'where';
+
+        return $query->{$method}(function ($teacher) use ($likeOp) {
+            $teacher
+                ->whereHas('teacherBridge')
+                ->orWhereHas('teachings', fn ($teaching) => $teaching->where('aktif', true))
+                ->orWhere('status_pegawai', $likeOp, '%Guru%')
+                ->orWhereHas('position', function ($position) use ($likeOp) {
+                    $position
+                        ->whereIn('level_jabatan', [8, 9])
+                        ->orWhere('name', $likeOp, '%Guru%')
+                        ->orWhere('name', $likeOp, '%Pendidik%');
+                });
+        });
+    }
+
     /**
      * Employees & Teachers list (Read-Only).
      */
     public function employees(Request $request): JsonResponse
     {
-        $query = Employee::with(['unit', 'position', 'division']);
+        $query = Employee::query();
 
         $user = $request->user();
         if ($user && ! $this->accessScope->hasGlobalScope($user)) {
@@ -165,57 +184,60 @@ class FoundationDashboardController extends Controller
         }
 
         if ($request->filled('status')) {
-            $query->where('status', $request->query('status'));
+            $statusParam = strtolower((string) $request->query('status'));
+            if ($statusParam === 'aktif' || $statusParam === 'active') {
+                $query->whereRaw("LOWER(COALESCE(status, 'aktif')) IN ('aktif', 'active')");
+            } elseif ($statusParam === 'nonaktif' || $statusParam === 'inactive') {
+                $query->whereRaw("LOWER(COALESCE(status, 'aktif')) NOT IN ('aktif', 'active')");
+            } else {
+                $query->where('status', $request->query('status'));
+            }
         }
 
         if ($request->filled('role_type')) {
             $roleType = strtolower((string) $request->query('role_type'));
-            $operator = \Illuminate\Support\Facades\DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
-            if ($roleType === 'guru_pengajar') {
-                $query->where(function ($q) {
-                    $q->where('status_pegawai', 'like', '%Guru%')
-                      ->orWhereHas('position', function ($p) {
-                          $p->where('name', 'like', '%Guru%');
-                      });
-                });
-            } elseif ($roleType === 'guru' || $roleType === 'teacher') {
-                $query->where(function ($q) use ($operator) {
-                    $q->whereHas('teacher')
-                      ->orWhereHas('teachings')
-                      ->orWhere('status_pegawai', $operator, '%Guru%')
-                      ->orWhereHas('position', function ($p) use ($operator) {
-                          $p->where('name', $operator, '%Guru%')
-                            ->orWhere('name', $operator, '%Pendidik%');
-                      });
-                });
-            } elseif ($roleType === 'tendik' || $roleType === 'staff') {
-                $query->where(function ($q) use ($operator) {
-                    $q->whereDoesntHave('teacher')
-                      ->whereDoesntHave('teachings')
-                      ->where(function ($sq) use ($operator) {
-                          $sq->whereNull('status_pegawai')
-                             ->orWhere('status_pegawai', 'not ' . $operator, '%Guru%');
-                      })
-                      ->whereDoesntHave('position', function ($p) use ($operator) {
-                          $p->where('name', $operator, '%Guru%')
-                            ->orWhere('name', $operator, '%Pendidik%');
-                      });
-                });
+            if (in_array($roleType, ['guru_pengajar', 'guru', 'teacher'], true)) {
+                $this->applyCanonicalTeacherScope($query, false);
+            } elseif (in_array($roleType, ['tendik', 'staff'], true)) {
+                $this->applyCanonicalTeacherScope($query, true);
             }
         }
 
         $summaryRow = (clone $query)->toBase()->selectRaw("
             COUNT(*) as total_emp,
-            SUM(CASE WHEN status IN ('aktif', 'Active') OR status IS NULL THEN 1 ELSE 0 END) as active_emp,
-            SUM(CASE WHEN status::text ILIKE '%cuti%' THEN 1 ELSE 0 END) as cuti_emp
+            SUM(CASE WHEN LOWER(COALESCE(status::text, 'aktif')) IN ('aktif', 'active') THEN 1 ELSE 0 END) as active_emp,
+            SUM(CASE WHEN LOWER(COALESCE(status::text, '')) LIKE '%cuti%' THEN 1 ELSE 0 END) as cuti_emp,
+            SUM(CASE WHEN LOWER(COALESCE(status_pegawai::text, '')) LIKE '%tetap%' THEN 1 ELSE 0 END) as tetap_emp,
+            SUM(CASE WHEN LOWER(COALESCE(status_pegawai::text, '')) LIKE '%honorer%' THEN 1 ELSE 0 END) as honorer_emp
         ")->first();
         $totalEmp = (int) ($summaryRow->total_emp ?? 0);
         $activeEmp = (int) ($summaryRow->active_emp ?? 0);
         $cutiEmp = (int) ($summaryRow->cuti_emp ?? 0);
         $nonaktifEmp = max(0, $totalEmp - $activeEmp - $cutiEmp);
+        $tetapEmp = (int) ($summaryRow->tetap_emp ?? 0);
+        $honorerEmp = (int) ($summaryRow->honorer_emp ?? 0);
+        $totalGuru = $this->applyCanonicalTeacherScope(clone $query, false)->count();
+        $totalTendik = max(0, $totalEmp - $totalGuru);
 
-        $perPage = (int) $request->query('per_page', 15);
-        $employees = $query->paginate($perPage);
+        $perPage = min(max((int) $request->query('per_page', 15), 1), 500);
+        $employees = $query->with(['unit', 'position', 'division', 'teacherBridge:id,employee_id'])
+            ->withCount(['teachings as active_teachings_count' => fn ($t) => $t->where('aktif', true)])
+            ->orderBy('nama_lengkap')
+            ->paginate($perPage);
+        $employees->getCollection()->transform(function (Employee $emp) {
+            $posName = strtolower((string) ($emp->position?->name ?? ''));
+            $levelJab = (int) ($emp->position?->level_jabatan ?? 0);
+            $statusPeg = strtolower((string) ($emp->status_pegawai ?? ''));
+            $isGuru = $emp->teacherBridge !== null
+                || (int) ($emp->active_teachings_count ?? 0) > 0
+                || str_contains($statusPeg, 'guru')
+                || in_array($levelJab, [8, 9], true)
+                || str_contains($posName, 'guru')
+                || str_contains($posName, 'pendidik');
+            $emp->setAttribute('is_guru', $isGuru);
+            $emp->setAttribute('jabatan', $emp->position?->name ?? 'Staf');
+            return $emp;
+        });
 
         return response()->json([
             'status' => 'success',
@@ -225,6 +247,10 @@ class FoundationDashboardController extends Controller
                 'aktif' => $activeEmp,
                 'cuti' => $cutiEmp,
                 'nonaktif' => $nonaktifEmp,
+                'guru' => $totalGuru,
+                'tendik' => $totalTendik,
+                'tetap' => $tetapEmp,
+                'honorer' => $honorerEmp,
             ],
         ]);
     }
@@ -258,11 +284,23 @@ class FoundationDashboardController extends Controller
             });
         }
 
+        $totalTeachers = (clone $query)->count();
+        $activeTeachers = (clone $query)->whereHas('employee', fn ($e) => $e->whereRaw("LOWER(COALESCE(status, 'aktif')) IN ('aktif', 'active')"))->count();
+        $tetapTeachers = (clone $query)->whereHas('employee', fn ($e) => $e->whereRaw("LOWER(COALESCE(status_pegawai, '')) LIKE '%tetap%'"))->count();
+        $honorerTeachers = (clone $query)->whereHas('employee', fn ($e) => $e->whereRaw("LOWER(COALESCE(status_pegawai, '')) LIKE '%honorer%'"))->count();
+
         $perPage = min(max((int) $request->query('per_page', 15), 1), 100);
         $teachers = $query->orderBy('full_name')->paginate($perPage);
         $teachers->through(fn (Teacher $teacher) => $this->serializeTeacher($teacher));
 
-        return response()->json($teachers);
+        return response()->json(array_merge($teachers->toArray(), [
+            'summary' => [
+                'total' => $totalTeachers,
+                'aktif' => $activeTeachers,
+                'tetap' => $tetapTeachers,
+                'honorer' => $honorerTeachers,
+            ],
+        ]));
     }
 
     /**
@@ -358,10 +396,34 @@ class FoundationDashboardController extends Controller
             $query->where('unit_id', $request->query('unit_id'));
         }
 
-        $perPage = (int) $request->query('per_page', 15);
-        $newStudents = $query->paginate($perPage);
+        if ($request->filled('search')) {
+            $search = (string) $request->query('search');
+            $operator = \Illuminate\Support\Facades\DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
+            $query->where(function ($q) use ($search, $operator) {
+                $q->where('full_name', $operator, "%{$search}%")
+                  ->orWhere('nis', $operator, "%{$search}%")
+                  ->orWhere('nisn', $operator, "%{$search}%");
+            });
+        }
 
-        return response()->json($newStudents);
+        $summaryRow = (clone $query)->toBase()->selectRaw("
+            COUNT(*) as total_new,
+            SUM(CASE WHEN gender IN ('male', 'L') THEN 1 ELSE 0 END) as total_male,
+            SUM(CASE WHEN gender IN ('female', 'P') THEN 1 ELSE 0 END) as total_female,
+            SUM(CASE WHEN kelas_id IS NOT NULL OR class_id IS NOT NULL THEN 1 ELSE 0 END) as total_in_rombel
+        ")->first();
+
+        $perPage = min(max((int) $request->query('per_page', 15), 1), 500);
+        $newStudents = $query->orderBy('full_name')->paginate($perPage);
+
+        return response()->json(array_merge($newStudents->toArray(), [
+            'summary' => [
+                'total' => (int) ($summaryRow->total_new ?? 0),
+                'male' => (int) ($summaryRow->total_male ?? 0),
+                'female' => (int) ($summaryRow->total_female ?? 0),
+                'in_rombel' => (int) ($summaryRow->total_in_rombel ?? 0),
+            ],
+        ]));
     }
 
     /**

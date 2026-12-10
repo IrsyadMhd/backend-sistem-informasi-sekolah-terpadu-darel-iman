@@ -57,7 +57,11 @@ class TataUsahaDashboardService
         $pegawaiGender = $this->countGender((clone $employeeQuery)->pluck('jenis_kelamin'));
 
         $siswaIncomplete = (clone $studentQuery)->where(function ($q) {
-            $q->whereNull('nisn')->orWhereNull('birth_date')->orWhereNull('parent_id');
+            $q->whereNull('nisn')
+                ->orWhere('nisn', '')
+                ->orWhere(function ($pq) {
+                    $pq->whereNull('parent_id')->whereDoesntHave('parentsPivot');
+                });
         })->count();
 
         $pegawaiIncomplete = (clone $employeeQuery)->where(function ($q) {
@@ -960,9 +964,13 @@ class TataUsahaDashboardService
     private function detailSiswaIncomplete(array $unitIds, string $search, int $page, int $perPage, $user = null): array
     {
         $query = $this->scopedStudentQuery($unitIds, $user)
-            ->with(['kelas', 'educationUnit', 'parent'])
+            ->with(['kelas', 'educationUnit', 'parent', 'parentsPivot'])
             ->where(function ($q) {
-                $q->whereNull('nisn')->orWhereNull('birth_date')->orWhereNull('parent_id');
+                $q->whereNull('nisn')
+                    ->orWhere('nisn', '')
+                    ->orWhere(function ($pq) {
+                        $pq->whereNull('parent_id')->whereDoesntHave('parentsPivot');
+                    });
             })
             ->orderBy('full_name');
 
