@@ -1924,7 +1924,7 @@ class TeacherPortalController extends Controller
         $query = StudentGrade::query()
             ->with([
                 'student:id,full_name,nis,nisn,kelas_id,class_id',
-                'subject:id,name,code',
+                'subject:id,name,code,kkm',
                 'kelas:id,nama_kelas,kode_kelas',
             ]);
 
@@ -1966,6 +1966,8 @@ class TeacherPortalController extends Controller
         } else {
             $grades = $query->get();
         }
+
+        $grades->each(fn (StudentGrade $grade) => $grade->setAttribute('is_passed', $grade->resolveIsPassed()));
 
         return response()->json([
             'success' => true,

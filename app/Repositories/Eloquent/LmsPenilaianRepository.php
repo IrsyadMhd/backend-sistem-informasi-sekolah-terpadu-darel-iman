@@ -26,7 +26,7 @@ class LmsPenilaianRepository implements LmsPenilaianRepositoryInterface
     {
         $query = StudentGrade::with([
             'student:id,nis,nisn,full_name',
-            'subject:id,name,code',
+            'subject:id,name,code,kkm',
             'kelas:id,nama_kelas',
             'semester:id,name',
             'academicYear:id,name',
@@ -73,7 +73,7 @@ class LmsPenilaianRepository implements LmsPenilaianRepositoryInterface
         }
 
         if (isset($filters['is_passed']) && $filters['is_passed'] !== '') {
-            $query->where('is_passed', filter_var($filters['is_passed'], FILTER_VALIDATE_BOOLEAN));
+            $query->wherePassedKkm(filter_var($filters['is_passed'], FILTER_VALIDATE_BOOLEAN));
         }
 
         $allowedColumns = ['created_at', 'final_score', 'score_assignment', 'score_quiz', 'score_midterm', 'score_final', 'grade_letter'];
@@ -315,8 +315,8 @@ class LmsPenilaianRepository implements LmsPenilaianRepositoryInterface
         }
 
         $totalSiswa = (clone $query)->count();
-        $totalLulus = (clone $query)->where('is_passed', true)->count();
-        $totalRemedial = (clone $query)->where('is_passed', false)->count();
+        $totalLulus = (clone $query)->wherePassedKkm(true)->count();
+        $totalRemedial = (clone $query)->wherePassedKkm(false)->count();
 
         $rataNilaiAkhir = (clone $query)->whereNotNull('final_score')->avg('final_score') ?? 0;
         $rataAssignment = (clone $query)->whereNotNull('score_assignment')->avg('score_assignment') ?? 0;

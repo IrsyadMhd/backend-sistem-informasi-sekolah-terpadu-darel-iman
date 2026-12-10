@@ -3,10 +3,12 @@
 namespace App\Models;
 
 use App\Traits\HasUuidPrimaryKey;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 class StudentGrade extends Model
 {
@@ -162,6 +164,54 @@ class StudentGrade extends Model
         return $this->belongsTo(SchoolClass::class, 'class_id');
     }
 
+    public function resolveKkmThreshold(): float
+    {
+        $metaKkm = data_get($this->metadata, 'nilai_kkm');
+        if ($metaKkm !== null && $metaKkm !== '') {
+            return (float) $metaKkm;
+        }
+
+        if ($this->relationLoaded('subject') && $this->subject?->kkm !== null) {
+            return (float) $this->subject->kkm;
+        }
+
+        if ($this->subject_id) {
+            $subjectKkm = Subject::query()->whereKey($this->subject_id)->value('kkm');
+            if ($subjectKkm !== null) {
+                return (float) $subjectKkm;
+            }
+        }
+
+        return 75.0;
+    }
+
+    public function resolveIsPassed(): bool
+    {
+        if ($this->final_score === null) {
+            return false;
+        }
+
+        return (float) $this->final_score >= $this->resolveKkmThreshold();
+    }
+
+    public function scopeWherePassedKkm(Builder $query, bool $passed = true): Builder
+    {
+        $driver = DB::getDriverName();
+        $kkmExpr = $driver === 'pgsql'
+            ? "COALESCE(NULLIF(metadata->>'nilai_kkm', '')::numeric, (SELECT kkm FROM subjects WHERE subjects.id = student_grades.subject_id), 75)"
+            : "COALESCE(CAST(NULLIF(json_extract(metadata, '$.nilai_kkm'), '') AS REAL), (SELECT kkm FROM subjects WHERE subjects.id = student_grades.subject_id), 75)";
+
+        if ($passed) {
+            return $query->whereNotNull('final_score')
+                ->whereRaw("final_score >= {$kkmExpr}");
+        }
+
+        return $query->where(function (Builder $sub) use ($kkmExpr) {
+            $sub->whereNull('final_score')
+                ->orWhereRaw("final_score < {$kkmExpr}");
+        });
+    }
+
     // --- Scopes ---
 
     public function scopeByPeriod($query, string $academicYearId, string $semesterId)
@@ -173,6 +223,6 @@ class StudentGrade extends Model
 
     public function scopeLulus($query)
     {
-        return $query->where('is_passed', true);
+        return $this->scopeWherePassedKkm($query, true);
     }
 }
