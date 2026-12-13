@@ -430,7 +430,8 @@ class StudentParentPortalController extends Controller
         bool $hasWorshipHadir,
         ?PengumumanSekolah $schoolHoliday,
         array $scheduleWindow,
-        bool $isBoarding
+        bool $isBoarding,
+        ?DormitoryPermit $activeOutPermit = null
     ): array {
         $nowWib = $today->copy()->timezone('Asia/Jakarta');
         $nowMinutes = ($nowWib->hour * 60) + $nowWib->minute;
@@ -441,6 +442,46 @@ class StudentParentPortalController extends Controller
         $afterSchoolCutoff = $endMinutes + 30;                              // Jam pulang + 30 menit toleransi
         $isAfterSchoolHours = $nowMinutes >= $afterSchoolCutoff;
         $isBeforeSchoolHours = $nowMinutes < $beforeSchoolCutoff;
+
+        // 0. Prioritas Utama Real-Time Santri Boarding: Jika saat ini sedang izin keluar / berobat dan belum kembali ke asrama
+        if ($isBoarding && $activeOutPermit) {
+            $pType = strtolower((string) ($activeOutPermit->permit_type ?? ''));
+            $pPresence = strtolower((string) ($activeOutPermit->presence_status ?? ''));
+            if ($pType === 'sakit_berobat' || $pPresence === 'berobat') {
+                return [
+                    'status' => 'berobat',
+                    'status_label' => 'Sedang Berobat',
+                    'label' => 'Sedang Berobat',
+                    'color' => '#D97706',
+                    'time' => null,
+                    'is_holiday' => false,
+                    'phase' => 'medical_exit',
+                    'context_title' => $activeOutPermit->medical_destination ?: ($activeOutPermit->destination ?: 'Berobat Medis'),
+                ];
+            }
+            if ($pType === 'kegiatan_luar') {
+                return [
+                    'status' => 'kegiatan_luar',
+                    'status_label' => 'Kegiatan Luar',
+                    'label' => 'Kegiatan Luar',
+                    'color' => '#0284C7',
+                    'time' => null,
+                    'is_holiday' => false,
+                    'phase' => 'school_event',
+                    'context_title' => $activeOutPermit->destination ?: 'Kegiatan di Luar Asrama',
+                ];
+            }
+            return [
+                'status' => 'di_luar',
+                'status_label' => 'Di Luar Asrama',
+                'label' => 'Di Luar Asrama',
+                'color' => '#2563EB',
+                'time' => null,
+                'is_holiday' => false,
+                'phase' => 'home_leave',
+                'context_title' => $activeOutPermit->destination ?: 'Izin Keluar Asrama',
+            ];
+        }
 
         $isCalendarHoliday = (bool) ($calendarCtx['is_holiday'] ?? false)
             && (($calendarCtx['source_type'] ?? '') !== 'dormitory_permit');
@@ -875,12 +916,40 @@ class StudentParentPortalController extends Controller
             })
             ->exists();
 
+        $worshipHadirStatuses = ['hadir', 'hadir_berjamaah', 'hadir_sendiri', 'terlambat', 'present', 'h', 'selesai', 'uzur_syarii', 'haid'];
         $hasWorshipHadir = WorshipAttendanceDetail::query()
             ->join('worship_attendance_sessions as s', 's.id', '=', 'worship_attendance_details.session_id')
             ->where('worship_attendance_details.student_id', $student->id)
             ->whereDate('s.session_date', $todayStr)
-            ->whereIn(DB::raw('LOWER(worship_attendance_details.attendance_status)'), ['hadir', 'present', 'h'])
+            ->whereIn(DB::raw('LOWER(worship_attendance_details.attendance_status)'), $worshipHadirStatuses)
             ->exists();
+
+        if (! $hasWorshipHadir && $isBoarding) {
+            $hasBoardingExtra = (Schema::hasTable('munaqasyah_tahfizhs') && \App\Models\MunaqasyahTahfizh::query()
+                ->where('student_id', $student->id)
+                ->whereDate('tanggal_ujian', $todayStr)
+                ->exists())
+                || ClinicLog::query()
+                    ->where('student_id', $student->id)
+                    ->whereDate('created_at', $todayStr)
+                    ->exists();
+            if ($hasBoardingExtra) {
+                $hasWorshipHadir = true;
+            }
+        }
+
+        $activeOutPermit = $isBoarding
+            ? DormitoryPermit::query()
+                ->where('student_id', $student->id)
+                ->whereNull('actual_return_at')
+                ->whereNotIn('status', ['kembali', 'returned', 'ditolak', 'rejected', 'cancelled'])
+                ->where(function ($q) {
+                    $q->where('status', 'keluar')
+                        ->orWhereIn('presence_status', ['di_luar', 'berobat', 'pulang']);
+                })
+                ->latest('created_at')
+                ->first()
+            : null;
 
         $schoolHoliday = PengumumanSekolah::query()
             ->where('status_aktif', true)
@@ -926,7 +995,8 @@ class StudentParentPortalController extends Controller
             $hasWorshipHadir,
             $schoolHoliday,
             $scheduleWindow,
-            $isBoarding
+            $isBoarding,
+            $activeOutPermit
         );
     }
 
@@ -1013,19 +1083,54 @@ class StudentParentPortalController extends Controller
                         ->all()
                     : [];
 
-                // 4d. Batch Presensi Ibadah/Sholat hari ini berstatus hadir
+                // 4d. Batch Presensi Ibadah/Sholat & Aktivitas Boarding hari ini berstatus hadir/aktif
+                $worshipHadirStatuses = ['hadir', 'hadir_berjamaah', 'hadir_sendiri', 'terlambat', 'present', 'h', 'selesai', 'uzur_syarii', 'haid'];
                 $worshipHadirStudentIds = ! empty($childIds)
                     ? WorshipAttendanceDetail::query()
                         ->join('worship_attendance_sessions as s', 's.id', '=', 'worship_attendance_details.session_id')
                         ->whereIn('worship_attendance_details.student_id', $childIds)
                         ->whereDate('s.session_date', $todayStr)
-                        ->whereIn(DB::raw('LOWER(worship_attendance_details.attendance_status)'), ['hadir', 'present', 'h'])
+                        ->whereIn(DB::raw('LOWER(worship_attendance_details.attendance_status)'), $worshipHadirStatuses)
                         ->distinct()
                         ->pluck('worship_attendance_details.student_id')
                         ->map(fn ($id) => (string) $id)
                         ->flip()
                         ->all()
                     : [];
+
+                if (! empty($childIds)) {
+                    $munaqasyahIds = Schema::hasTable('munaqasyah_tahfizhs')
+                        ? \App\Models\MunaqasyahTahfizh::query()
+                            ->whereIn('student_id', $childIds)
+                            ->whereDate('tanggal_ujian', $todayStr)
+                            ->distinct()
+                            ->pluck('student_id')
+                        : collect();
+                    $clinicIds = ClinicLog::query()
+                        ->whereIn('student_id', $childIds)
+                        ->whereDate('created_at', $todayStr)
+                        ->distinct()
+                        ->pluck('student_id');
+                    foreach ($munaqasyahIds->merge($clinicIds) as $sid) {
+                        $worshipHadirStudentIds[(string) $sid] = true;
+                    }
+                }
+
+                // 4e. Batch Izin Asrama Aktif (Sedang Keluar / Berobat dan belum kembali)
+                $activeOutPermits = ! empty($childIds)
+                    ? DormitoryPermit::query()
+                        ->whereIn('student_id', $childIds)
+                        ->whereNull('actual_return_at')
+                        ->whereNotIn('status', ['kembali', 'returned', 'ditolak', 'rejected', 'cancelled'])
+                        ->where(function ($q) {
+                            $q->where('status', 'keluar')
+                                ->orWhereIn('presence_status', ['di_luar', 'berobat', 'pulang']);
+                        })
+                        ->latest('created_at')
+                        ->get()
+                        ->unique('student_id')
+                        ->keyBy('student_id')
+                    : collect();
 
                 // 5. Batch pending penugasan
                 $classIds = $students->map(fn ($c) => array_values(array_unique(array_filter([$c->kelas_id, $c->class_id]))))->flatten()->unique()->filter()->values();
@@ -1097,6 +1202,7 @@ class StudentParentPortalController extends Controller
                     $tahfizhLogs,
                     $schoolMutabaahStudentIds,
                     $worshipHadirStudentIds,
+                    $activeOutPermits,
                     $activeAssignments,
                     $submittedGrouped,
                     $unreadNotifs,
@@ -1158,7 +1264,8 @@ class StudentParentPortalController extends Controller
                         isset($worshipHadirStudentIds[$cidStr]),
                         $schoolHoliday,
                         $scheduleWindow,
-                        $isBoarding
+                        $isBoarding,
+                        $isBoarding ? $activeOutPermits->get($c->id) : null
                     );
 
                     $c->program_type = $isBoarding ? 'boarding' : 'fullday';
