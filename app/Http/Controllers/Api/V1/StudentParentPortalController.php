@@ -7734,7 +7734,8 @@ class StudentParentPortalController extends Controller
                     'icon' => 'account-tie',
                     'icon_bg' => '#ECFDF5',
                     'icon_color' => '#059669',
-                    'screen' => 'Mutabaah',
+                    'screen' => 'Perizinan',
+                    'screen_label' => 'Perizinan',
                     'verifier_role' => 'Penanggung Jawab',
                     'verifier_name' => $picLabel,
                 ];
@@ -7813,7 +7814,8 @@ class StudentParentPortalController extends Controller
                     'icon' => $isPositive ? 'shield-check' : 'shield-alert-outline',
                     'icon_bg' => $isPositive ? '#ECFDF5' : '#FFFBEB',
                     'icon_color' => $isPositive ? '#059669' : '#D97706',
-                    'screen' => 'Pelanggaran',
+                    'screen' => 'StudentDiscipline',
+                    'screen_label' => 'Kedisiplinan',
                     'verifier_role' => $trx->recorder_role ?: 'Guru / Pembina Kedisiplinan',
                     'verifier_name' => $trx->reportedBy?->name,
                 ];
@@ -7965,7 +7967,7 @@ class StudentParentPortalController extends Controller
                         'icon' => 'heart-pulse',
                         'icon_bg' => '#FFF1F2',
                         'icon_color' => '#E11D48',
-                        'screen' => 'Kesehatan',
+                        'screen' => null,
                         'verifier_role' => 'Musyrif / Petugas UKS',
                         'verifier_name' => $cLog->handledBy?->name ?? null,
                     ];
@@ -8019,7 +8021,7 @@ class StudentParentPortalController extends Controller
                         'icon' => 'cellphone-lock',
                         'icon_bg' => '#E0F2FE',
                         'icon_color' => '#0284C7',
-                        'screen' => 'Mutabaah',
+                        'screen' => null,
                         'verifier_role' => 'Musyrif Asrama',
                     ];
                 }
@@ -8062,7 +8064,7 @@ class StudentParentPortalController extends Controller
                         'icon' => 'translate',
                         'icon_bg' => '#EEF2FF',
                         'icon_color' => '#4F46E5',
-                        'screen' => 'Mutabaah',
+                        'screen' => null,
                         'verifier_role' => 'Guru / Musyrif Bahasa',
                         'verifier_name' => $sub->teacher?->name,
                     ];
@@ -8210,7 +8212,8 @@ class StudentParentPortalController extends Controller
                         'icon' => $isTopup ? 'wallet-plus-outline' : 'cart-outline',
                         'icon_bg' => $isTopup ? '#ECFDF5' : '#FFFBEB',
                         'icon_color' => $isTopup ? '#059669' : '#D97706',
-                        'screen' => 'Wallet',
+                        'screen' => 'StudentWallet',
+                        'screen_label' => 'Dompet Santri',
                         'verifier_role' => $isTopup ? 'Sistem Pembayaran' : 'Kasir Koperasi / Kantin',
                         'verifier_name' => $wtx->cashier_name,
                     ];
