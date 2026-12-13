@@ -1460,6 +1460,8 @@ Route::middleware('auth:sanctum')->group(function () {
              Route::get('/attendance-qr', [StudentParentPortalController::class, 'attendanceQr']);
              Route::get('/schedules', [StudentParentPortalController::class, 'schedules'])->middleware('child.portal.gate');
              Route::get('/dormitory-permits', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'portalIndex']);
+             Route::get('/clinic-logs', [StudentParentPortalController::class, 'clinicLogs'])->middleware('child.portal.gate');
+             Route::get('/deposits', [StudentParentPortalController::class, 'deposits'])->middleware('child.portal.gate');
              Route::post('/dormitory-permits/apply', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'portalApply'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent|Siswa|siswa|student');
              Route::post('/dormitory-permits/return-dropoff', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'portalReturnDropoff'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent|Siswa|siswa|student');
              Route::post('/dormitory-permits/{permit}/request-extension', [\App\Http\Controllers\Api\V1\DormitoryPermitController::class, 'portalRequestExtension'])->middleware('role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent|Siswa|siswa|student');

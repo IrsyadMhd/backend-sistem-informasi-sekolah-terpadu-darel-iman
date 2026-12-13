@@ -25,7 +25,7 @@ class ProcessUnscannedAttendanceCutoff extends Command
 
         $query = Student::query()->where('is_active', true);
         if ($unitId) {
-            $query->where('education_unit_id', $unitId);
+            $query->where('unit_id', $unitId);
         }
 
         $activeStudents = $query->get();
@@ -41,6 +41,15 @@ class ProcessUnscannedAttendanceCutoff extends Command
             ->keyBy('student_id');
 
         $processedCount = 0;
+        $activeYearId = \App\Models\AcademicYear::query()->where('is_active', true)->value('id');
+        $activeSemesterId = \App\Models\Semester::query()->where('is_active', true)->value('id');
+        if (! $activeYearId || ! $activeSemesterId) {
+            $this->error('Tahun ajaran / semester aktif belum diatur. Proses dibatalkan.');
+
+            return Command::FAILURE;
+        }
+        // Kolom wajib tabel attendances (partitioned): academic_year_id, semester_id, month
+        $academic = ['academic_year_id' => $activeYearId, 'semester_id' => $activeSemesterId];
 
         foreach ($activeStudents as $student) {
             if (in_array($student->id, $scannedStudentIds)) {
@@ -57,9 +66,10 @@ class ProcessUnscannedAttendanceCutoff extends Command
                         'attendance_date' => $date,
                     ],
                     [
-                        'unit_pendidikan_id' => $student->education_unit_id,
+                        'unit_pendidikan_id' => $student->unit_id,
                         'class_id' => $student->class_id,
                         'tipe_presensi' => 'Siswa',
+                        ...$academic,
                         'status' => $status,
                         'attendance_method' => 'SYSTEM',
                         'keterangan' => 'Izin/Sakit terverifikasi dari pengajuan: '.$permission->reason,
@@ -79,9 +89,10 @@ class ProcessUnscannedAttendanceCutoff extends Command
                         'attendance_date' => $date,
                     ],
                     [
-                        'unit_pendidikan_id' => $student->education_unit_id,
+                        'unit_pendidikan_id' => $student->unit_id,
                         'class_id' => $student->class_id,
                         'tipe_presensi' => 'Siswa',
+                        ...$academic,
                         'status' => 'ALPHA',
                         'attendance_method' => 'SYSTEM',
                         'keterangan' => 'Tidak ada scan dan tidak ada keterangan izin/sakit hingga batas konfirmasi.',
@@ -95,9 +106,10 @@ class ProcessUnscannedAttendanceCutoff extends Command
                         'attendance_date' => $date,
                     ],
                     [
-                        'unit_pendidikan_id' => $student->education_unit_id,
+                        'unit_pendidikan_id' => $student->unit_id,
                         'class_id' => $student->class_id,
                         'tipe_presensi' => 'Siswa',
+                        ...$academic,
                         'status' => 'BELUM_HADIR',
                         'attendance_method' => 'SYSTEM',
                         'keterangan' => 'Belum melakukan absensi scan gerbang.',

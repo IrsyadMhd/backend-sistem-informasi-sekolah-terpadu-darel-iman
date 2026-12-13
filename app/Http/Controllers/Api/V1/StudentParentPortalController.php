@@ -6735,6 +6735,14 @@ class StudentParentPortalController extends Controller
         $programType = $isBoarding ? 'boarding' : 'fullday';
         $programLabel = $isBoarding ? 'Boarding / Pesantren' : 'Fullday School';
 
+        $unit = $student->educationUnit ?? $student->kelas?->unitPendidikan;
+        $calendarCtx = app(CalendarOperationalResolverService::class)->resolveForUnitAndDate(
+            $today,
+            $unit,
+            $programType,
+            $student
+        );
+
         // 2. Presensi Gerbang / Harian (Attendance)
         $gateRecord = Attendance::query()
             ->where('student_id', $student->id)
@@ -6748,28 +6756,41 @@ class StudentParentPortalController extends Controller
 
         if (! $gateRecord) {
             $targetDate = Carbon::parse($today);
-            $schoolHoliday = PengumumanSekolah::query()
-                ->where('status_aktif', true)
-                ->where('mulai_tampil', '<=', $today)
-                ->where(function ($sub) use ($today) {
-                    $sub->whereNull('selesai_tampil')->orWhere('selesai_tampil', '>=', $today);
-                })
-                ->where(function ($sub) {
-                    $sub->whereIn('data_tambahan->kategori', ['libur_sekolah', 'libur_semester', 'libur_nasional', 'cuti_bersama', 'libur'])
-                        ->orWhere('judul_pengumuman', 'like', '%libur%');
-                })
-                ->first();
+            $isCalendarHoliday = (bool) ($calendarCtx['is_holiday'] ?? false)
+                && (($calendarCtx['source_type'] ?? '') !== 'dormitory_permit');
+            $isDormitoryLeave = ($calendarCtx['source_type'] ?? '') === 'dormitory_permit';
 
-            if ($schoolHoliday) {
+            if ($isCalendarHoliday) {
                 $gateStatus = 'libur';
-                $gateStatusLabel = str_contains(strtolower($schoolHoliday->judul_pengumuman), 'semester')
-                    ? 'Libur Semester'
-                    : 'Libur Sekolah';
+                $gateStatusLabel = $calendarCtx['reason'] ?: 'Libur Sekolah';
                 $gateIsHoliday = true;
-            } elseif ($targetDate->isWeekend() && ! $this->isStudentBoardingOrScheduledOnDate($student, $targetDate)) {
-                $gateStatus = 'libur';
-                $gateStatusLabel = 'Libur Akhir Pekan';
-                $gateIsHoliday = true;
+            } elseif ($isDormitoryLeave) {
+                $gateStatus = 'izin';
+                $gateStatusLabel = $calendarCtx['reason'] ?: 'Sedang Pulang / Izin Asrama';
+            } else {
+                $schoolHoliday = PengumumanSekolah::query()
+                    ->where('status_aktif', true)
+                    ->where('mulai_tampil', '<=', $today)
+                    ->where(function ($sub) use ($today) {
+                        $sub->whereNull('selesai_tampil')->orWhere('selesai_tampil', '>=', $today);
+                    })
+                    ->where(function ($sub) {
+                        $sub->whereIn('data_tambahan->kategori', ['libur_sekolah', 'libur_semester', 'libur_nasional', 'cuti_bersama', 'libur'])
+                            ->orWhere('judul_pengumuman', 'like', '%libur%');
+                    })
+                    ->first();
+
+                if ($schoolHoliday) {
+                    $gateStatus = 'libur';
+                    $gateStatusLabel = str_contains(strtolower($schoolHoliday->judul_pengumuman), 'semester')
+                        ? 'Libur Semester'
+                        : 'Libur Sekolah';
+                    $gateIsHoliday = true;
+                } elseif ($targetDate->isWeekend() && ! $this->isStudentBoardingOrScheduledOnDate($student, $targetDate)) {
+                    $gateStatus = 'libur';
+                    $gateStatusLabel = 'Libur Akhir Pekan';
+                    $gateIsHoliday = true;
+                }
             }
         }
 
@@ -7522,13 +7543,21 @@ class StudentParentPortalController extends Controller
 
         // 7. Pengisian Mutabaah Harian (tampil jika terdapat catatan amalan harian terisi)
         try {
+            // Hanya anggap "terisi" bila ada nilai amalan nyata. Baris placeholder 'system'
+            // (dibuat otomatis saat portal membuka layar Mutabaah) tidak dihitung sebagai pengisian.
             $hasFilledMutabaah = $mutabaahHeader && (
                 (int) $mutabaahHeader->good_count > 0
                 || (int) $mutabaahHeader->less_count > 0
                 || (int) $mutabaahHeader->not_done_count > 0
                 || (int) $mutabaahHeader->na_count > 0
-                || $mutabaahHeader->score !== null
-                || DB::table('mutabaah_daily_details')->where('daily_header_id', $mutabaahHeader->id)->exists()
+                || DB::table('mutabaah_daily_details')
+                    ->where('daily_header_id', $mutabaahHeader->id)
+                    ->where(function ($q) {
+                        $q->whereNotNull('status_value')
+                            ->orWhereNotNull('numeric_value')
+                            ->orWhere(fn ($t) => $t->whereNotNull('text_value')->where('text_value', '!=', ''));
+                    })
+                    ->exists()
             );
             if ($hasFilledMutabaah) {
                 $mutCarbon = $mutabaahHeader->updated_at 
@@ -7566,7 +7595,12 @@ class StudentParentPortalController extends Controller
                             ? "{$previewNames} (+{$extraCount} agenda lainnya)"
                             : $previewNames;
                     } else {
-                        $mutSubtitle = (int) $mutabaahHeader->good_count . ' kegiatan terlaksana';
+                        $filledCount = collect($mutabaahItems)->filter(fn ($it) => ($it['status_value'] ?? null) !== null
+                            || ($it['numeric_value'] ?? null) !== null
+                            || trim((string) ($it['text_value'] ?? '')) !== '')->count();
+                        $mutSubtitle = $filledCount > 0
+                            ? "{$filledCount} amalan tercatat"
+                            : (int) $mutabaahHeader->good_count . ' kegiatan terlaksana';
                     }
 
                     $activities[] = [
@@ -7700,7 +7734,8 @@ class StudentParentPortalController extends Controller
                     'icon' => 'account-tie',
                     'icon_bg' => '#ECFDF5',
                     'icon_color' => '#059669',
-                    'screen' => 'Mutabaah',
+                    'screen' => 'Perizinan',
+                    'screen_label' => 'Perizinan',
                     'verifier_role' => 'Penanggung Jawab',
                     'verifier_name' => $picLabel,
                 ];
@@ -7779,7 +7814,8 @@ class StudentParentPortalController extends Controller
                     'icon' => $isPositive ? 'shield-check' : 'shield-alert-outline',
                     'icon_bg' => $isPositive ? '#ECFDF5' : '#FFFBEB',
                     'icon_color' => $isPositive ? '#059669' : '#D97706',
-                    'screen' => 'Pelanggaran',
+                    'screen' => 'StudentDiscipline',
+                    'screen_label' => 'Kedisiplinan',
                     'verifier_role' => $trx->recorder_role ?: 'Guru / Pembina Kedisiplinan',
                     'verifier_name' => $trx->reportedBy?->name,
                 ];
@@ -7931,7 +7967,9 @@ class StudentParentPortalController extends Controller
                         'icon' => 'heart-pulse',
                         'icon_bg' => '#FFF1F2',
                         'icon_color' => '#E11D48',
-                        'screen' => 'Kesehatan',
+                        'screen' => 'BoardingServices',
+                        'screen_label' => 'Layanan Asrama',
+                        'screen_tab' => 'kesehatan',
                         'verifier_role' => 'Musyrif / Petugas UKS',
                         'verifier_name' => $cLog->handledBy?->name ?? null,
                     ];
@@ -7985,7 +8023,9 @@ class StudentParentPortalController extends Controller
                         'icon' => 'cellphone-lock',
                         'icon_bg' => '#E0F2FE',
                         'icon_color' => '#0284C7',
-                        'screen' => 'Mutabaah',
+                        'screen' => 'BoardingServices',
+                        'screen_label' => 'Layanan Asrama',
+                        'screen_tab' => 'titipan',
                         'verifier_role' => 'Musyrif Asrama',
                     ];
                 }
@@ -8028,7 +8068,7 @@ class StudentParentPortalController extends Controller
                         'icon' => 'translate',
                         'icon_bg' => '#EEF2FF',
                         'icon_color' => '#4F46E5',
-                        'screen' => 'Mutabaah',
+                        'screen' => null,
                         'verifier_role' => 'Guru / Musyrif Bahasa',
                         'verifier_name' => $sub->teacher?->name,
                     ];
@@ -8176,7 +8216,8 @@ class StudentParentPortalController extends Controller
                         'icon' => $isTopup ? 'wallet-plus-outline' : 'cart-outline',
                         'icon_bg' => $isTopup ? '#ECFDF5' : '#FFFBEB',
                         'icon_color' => $isTopup ? '#059669' : '#D97706',
-                        'screen' => 'Wallet',
+                        'screen' => 'StudentWallet',
+                        'screen_label' => 'Dompet Santri',
                         'verifier_role' => $isTopup ? 'Sistem Pembayaran' : 'Kasir Koperasi / Kantin',
                         'verifier_name' => $wtx->cashier_name,
                     ];
@@ -8214,6 +8255,7 @@ class StudentParentPortalController extends Controller
                 'activities' => $activities,
                 'gate' => $gateInfo,
                 'attendance' => $gateInfo,
+                'calendar_context' => $calendarCtx,
                 'lessons' => [
                     'total_recorded' => $totalLessonRecorded,
                     'hadir_count' => $hadirCount,
@@ -8312,6 +8354,116 @@ class StudentParentPortalController extends Controller
                 'transactions' => $transactions,
                 'warning_letters' => $warningLetters,
             ],
+        ]);
+    }
+
+    /**
+     * Riwayat Log Kesehatan & Klinik Asrama santri untuk Portal Orang Tua / Siswa.
+     */
+    public function clinicLogs(Request $request): JsonResponse
+    {
+        $student = $this->getStudentContext($request);
+        if (! $student) {
+            return response()->json(['success' => false, 'message' => 'Data siswa tidak ditemukan.'], 404);
+        }
+
+        if (! Schema::hasTable('dormitory_clinic_logs')) {
+            return response()->json(['success' => true, 'data' => []]);
+        }
+
+        $logs = DormitoryClinicLog::query()
+            ->with(['handledBy:id,name'])
+            ->where('student_id', $student->id)
+            ->orderByDesc('recorded_at')
+            ->orderByDesc('created_at')
+            ->limit(100)
+            ->get()
+            ->map(function ($log) {
+                $rawStatus = strtolower((string) ($log->status ?? 'dirawat_uks'));
+                $statusLabel = match ($rawStatus) {
+                    'sembuh' => 'Sudah Sembuh',
+                    'dirujuk_rs' => 'Dirujuk ke RS',
+                    'dipulangkan' => 'Dipulangkan',
+                    default => 'Dirawat di UKS',
+                };
+
+                return [
+                    'id' => (string) $log->id,
+                    'student_id' => (string) $log->student_id,
+                    'symptoms' => $log->symptoms,
+                    'diagnosis' => $log->diagnosis ?? null,
+                    'medication' => $log->medication,
+                    'notes' => $log->notes ?? null,
+                    'status' => $rawStatus,
+                    'status_label' => $statusLabel,
+                    'recorded_at' => $log->recorded_at
+                        ? Carbon::parse($log->recorded_at)->timezone('Asia/Jakarta')->toIso8601String()
+                        : ($log->created_at ? Carbon::parse($log->created_at)->timezone('Asia/Jakarta')->toIso8601String() : null),
+                    'handled_by' => $log->handledBy?->name ?? null,
+                ];
+            })
+            ->values();
+
+        return response()->json([
+            'success' => true,
+            'data' => $logs,
+        ]);
+    }
+
+    /**
+     * Riwayat Penitipan Barang Asrama santri untuk Portal Orang Tua / Siswa.
+     */
+    public function deposits(Request $request): JsonResponse
+    {
+        $student = $this->getStudentContext($request);
+        if (! $student) {
+            return response()->json(['success' => false, 'message' => 'Data siswa tidak ditemukan.'], 404);
+        }
+
+        if (! Schema::hasTable('dormitory_deposits')) {
+            return response()->json(['success' => true, 'data' => []]);
+        }
+
+        $depositTypeMap = [
+            'smartphone' => 'Smartphone / HP',
+            'laptop' => 'Laptop / Notebook',
+            'tablet' => 'Tablet / iPad',
+            'elektronik_lain' => 'Barang Lainnya',
+        ];
+
+        $deposits = DormitoryDeposit::query()
+            ->where('student_id', $student->id)
+            ->orderByDesc('deposited_at')
+            ->orderByDesc('created_at')
+            ->limit(100)
+            ->get()
+            ->map(function ($dep) use ($depositTypeMap) {
+                $isRetrieved = strtolower((string) $dep->status) === 'retrieved';
+                $typeLabel = $depositTypeMap[$dep->item_type] ?? ucwords(str_replace('_', ' ', (string) $dep->item_type));
+
+                return [
+                    'id' => (string) $dep->id,
+                    'student_id' => (string) $dep->student_id,
+                    'item_name' => $dep->item_name ?: $typeLabel,
+                    'item_type' => $dep->item_type,
+                    'item_type_label' => $typeLabel,
+                    'serial_number' => $dep->serial_number,
+                    'notes' => $dep->notes ?? null,
+                    'status' => $isRetrieved ? 'retrieved' : 'deposited',
+                    'status_label' => $isRetrieved ? 'Sudah Diambil' : 'Sedang Dititipkan',
+                    'deposited_at' => $dep->deposited_at
+                        ? Carbon::parse($dep->deposited_at)->timezone('Asia/Jakarta')->toIso8601String()
+                        : ($dep->created_at ? Carbon::parse($dep->created_at)->timezone('Asia/Jakarta')->toIso8601String() : null),
+                    'retrieved_at' => $dep->retrieved_at
+                        ? Carbon::parse($dep->retrieved_at)->timezone('Asia/Jakarta')->toIso8601String()
+                        : null,
+                ];
+            })
+            ->values();
+
+        return response()->json([
+            'success' => true,
+            'data' => $deposits,
         ]);
     }
 }
