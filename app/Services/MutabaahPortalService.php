@@ -823,13 +823,60 @@ class MutabaahPortalService
 
         $summary = $this->periodSummary($student->id, $startOfWeek, $endOfWeek);
 
+        $startStr = $startOfWeek->toDateString();
+        $endStr = $endOfWeek->toDateString();
+
         $attendances = \App\Models\Attendance::query()
             ->where('student_id', $student->id)
-            ->whereBetween('attendance_date', [$startOfWeek->toDateString(), $endOfWeek->toDateString()])
+            ->whereBetween('attendance_date', [$startStr, $endStr])
             ->get()
             ->keyBy(fn ($a) => Carbon::parse($a->attendance_date)->toDateString());
 
-        $programType = app(MutabaahAssessmentService::class)->resolveProgramType($student, $startOfWeek->toDateString()) ?? '';
+        $approvedPerms = \App\Models\StudentAttendancePermission::query()
+            ->where('student_id', $student->id)
+            ->whereIn('status', ['approved', 'disetujui'])
+            ->whereDate('start_date', '<=', $endStr)
+            ->whereDate('end_date', '>=', $startStr)
+            ->get();
+
+        $lmsRows = \App\Models\LmsPresensi::query()
+            ->with(['jadwalPelajaran.subject', 'session.schedule.subject'])
+            ->where('siswa_id', $student->id)
+            ->whereBetween('tanggal', [$startStr, $endStr])
+            ->get();
+        $lmsByDate = $lmsRows->groupBy(fn ($r) => Carbon::parse($r->tanggal)->toDateString());
+
+        $worshipByDate = collect();
+        if (Schema::hasTable('worship_attendance_details') && Schema::hasTable('worship_attendance_sessions')) {
+            $worshipByDate = DB::table('worship_attendance_details as wad')
+                ->join('worship_attendance_sessions as was', 'was.id', '=', 'wad.session_id')
+                ->where('wad.student_id', $student->id)
+                ->whereBetween('was.session_date', [$startStr, $endStr])
+                ->select('was.session_date', 'was.prayer_name', 'wad.attendance_status', 'wad.created_at')
+                ->get()
+                ->groupBy(fn ($w) => Carbon::parse($w->session_date)->toDateString());
+        }
+
+        $tahfizhByDate = \App\Models\TahfizhDailyLog::query()
+            ->where('student_id', $student->id)
+            ->whereBetween('record_date', [$startStr, $endStr])
+            ->get()
+            ->groupBy(fn ($t) => Carbon::parse($t->record_date)->toDateString());
+
+        $dormitoryPermitsPeriod = \App\Models\DormitoryPermit::query()
+            ->where('student_id', $student->id)
+            ->whereNotIn('status', ['ditolak', 'rejected', 'diajukan', 'pending', 'cancelled'])
+            ->whereDate('scheduled_departure_at', '<=', $endStr)
+            ->where(function ($q) use ($startStr) {
+                $q->whereDate('scheduled_return_at', '>=', $startStr)
+                    ->orWhereNull('actual_return_at');
+            })
+            ->get();
+
+        $programType = app(MutabaahAssessmentService::class)->resolveProgramType($student, $startStr) ?? '';
+        $isBoardingReport = strtolower((string) $programType) === 'boarding'
+            || \Illuminate\Support\Str::contains(strtoupper(($unit?->name ?? '') . ' ' . ($unit?->code ?? '') . ' ' . ($unit?->level ?? '')), ['PONPES', 'MAHAD', 'PESANTREN', 'BOARDING']);
+
         $daysIndo = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Ahad'];
         $weeklyAttendance = [];
         for ($i = 0; $i < $totalRangeDays; $i++) {
@@ -868,16 +915,73 @@ class MutabaahPortalService
                     $note = $att->notes ?: 'Tanpa Keterangan';
                 }
             } else {
-                $dayCtx = app(CalendarOperationalResolverService::class)->resolveForUnitAndDate(
-                    $curStr,
-                    $student->educationUnit,
-                    $programType,
-                    $student
-                );
-                if ($dayCtx['is_holiday']) {
-                    $statusLabel = 'Libur';
-                    $statusClass = 'status-na';
-                    $note = $dayCtx['reason'] ?: 'Libur Kalender Akademik';
+                // Fallback 1: Izin/Sakit Kelas Disetujui
+                $matchedPerm = $approvedPerms->first(fn ($p) => $curStr >= Carbon::parse($p->start_date)->toDateString() && $curStr <= Carbon::parse($p->end_date)->toDateString());
+                // Fallback 2: Presensi Mapel Kelas (LmsPresensi)
+                $dayLms = $lmsByDate->get($curStr) ?? collect();
+                // Fallback 3: Aktivitas Boarding (Sholat Berjamaah / Tahfizh / Izin Asrama)
+                $dayWorship = $worshipByDate->get($curStr) ?? collect();
+                $dayTahfizh = $tahfizhByDate->get($curStr) ?? collect();
+                $matchedBoardingPermit = $isBoardingReport
+                    ? $dormitoryPermitsPeriod->first(function ($bp) use ($curStr) {
+                        $dep = $bp->scheduled_departure_at ? Carbon::parse($bp->scheduled_departure_at)->toDateString() : null;
+                        $ret = $bp->actual_return_at
+                            ? Carbon::parse($bp->actual_return_at)->toDateString()
+                            : ($bp->scheduled_return_at ? Carbon::parse($bp->scheduled_return_at)->toDateString() : $dep);
+                        return $dep && $curStr >= $dep && $curStr <= ($ret ?: $dep);
+                    })
+                    : null;
+
+                if ($matchedPerm) {
+                    $isSick = str_contains(strtolower((string) $matchedPerm->type), 'sakit');
+                    $statusLabel = $isSick ? 'Sakit' : 'Izin';
+                    $statusClass = 'status-less';
+                    $note = $matchedPerm->reason ?: ($isSick ? 'Izin Sakit Disetujui' : 'Izin Disetujui');
+                } elseif ($dayLms->isNotEmpty()) {
+                    $statuses = $dayLms->map(fn ($r) => strtolower(trim((string) ($r->status ?? $r->status_hadir ?? ''))));
+                    if ($statuses->contains(fn ($s) => in_array($s, ['h', 'hadir', 'present']))) {
+                        $statusLabel = 'Hadir';
+                        $statusClass = 'status-good';
+                        $firstLms = $dayLms->first();
+                        $time = $firstLms?->waktu_presensi ? Carbon::parse($firstLms->waktu_presensi)->format('H:i') . ' WIB' : null;
+                        $note = 'Presensi Kelas (' . $dayLms->count() . ' mapel)';
+                    } elseif ($statuses->contains(fn ($s) => in_array($s, ['s', 'sakit']))) {
+                        $statusLabel = 'Sakit';
+                        $statusClass = 'status-less';
+                        $note = 'Sakit (Presensi Kelas)';
+                    } elseif ($statuses->contains(fn ($s) => in_array($s, ['i', 'izin']))) {
+                        $statusLabel = 'Izin';
+                        $statusClass = 'status-less';
+                        $note = 'Izin (Presensi Kelas)';
+                    } else {
+                        $statusLabel = 'Alpa';
+                        $statusClass = 'status-not_done';
+                        $note = 'Tanpa Keterangan';
+                    }
+                } elseif ($dayWorship->isNotEmpty() || $dayTahfizh->isNotEmpty()) {
+                    $statusLabel = 'Hadir';
+                    $statusClass = 'status-good';
+                    $parts = [];
+                    if ($dayWorship->isNotEmpty()) $parts[] = $dayWorship->count() . ' Shalat';
+                    if ($dayTahfizh->isNotEmpty()) $parts[] = $dayTahfizh->count() . ' Tahfizh';
+                    $note = 'Aktivitas Asrama (' . implode(', ', $parts) . ')';
+                } elseif ($matchedBoardingPermit) {
+                    $isMed = ($matchedBoardingPermit->permit_type === 'sakit_berobat' || $matchedBoardingPermit->presence_status === 'berobat');
+                    $statusLabel = $isMed ? 'Sakit' : 'Izin';
+                    $statusClass = 'status-less';
+                    $note = $matchedBoardingPermit->destination ?: 'Izin Asrama';
+                } else {
+                    $dayCtx = app(CalendarOperationalResolverService::class)->resolveForUnitAndDate(
+                        $curStr,
+                        $student->educationUnit,
+                        $programType,
+                        $student
+                    );
+                    if ($dayCtx['is_holiday']) {
+                        $statusLabel = 'Libur';
+                        $statusClass = 'status-na';
+                        $note = $dayCtx['reason'] ?: 'Libur Kalender Akademik';
+                    }
                 }
             }
 
@@ -931,6 +1035,32 @@ class MutabaahPortalService
                     elseif (str_contains($code, 'dzikir') && $val === 'good') $sunnahNotes[] = 'Dzikir';
                     elseif ((str_contains($code, 'sedekah') || str_contains($code, 'infaq')) && $val === 'good') $sunnahNotes[] = 'Infaq';
                 }
+            }
+
+            // Gabungkan data Absensi Shalat Berjamaah dari Musyrif / Guru (worship_attendance_details)
+            $dayWorshipRows = $worshipByDate->get($curStr) ?? collect();
+            foreach ($dayWorshipRows as $wr) {
+                $pName = strtolower(trim((string) ($wr->prayer_name ?? '')));
+                $wStat = strtolower(trim((string) ($wr->attendance_status ?? '')));
+                $mappedVal = null;
+                if (in_array($wStat, ['hadir_berjamaah', 'hadir', 'present', 'selesai', 'h'])) {
+                    $mappedVal = 'good';
+                } elseif (in_array($wStat, ['hadir_sendiri', 'terlambat', 'late'])) {
+                    $mappedVal = 'less';
+                } elseif (in_array($wStat, ['tidak_hadir', 'alpa', 'alpha', 'absent'])) {
+                    $mappedVal = 'not_done';
+                } elseif (in_array($wStat, ['izin', 'sakit', 'uzur_syarii', 'haid', 'dispensasi', 'safar'])) {
+                    $mappedVal = 'na';
+                }
+                if (! $mappedVal) continue;
+
+                if (str_contains($pName, 'subuh')) $prayerValues['subuh'] = $mappedVal;
+                elseif (str_contains($pName, 'zuhur') || str_contains($pName, 'dzuhur')) $prayerValues['zuhur'] = $mappedVal;
+                elseif (str_contains($pName, 'ashar') || str_contains($pName, 'asar')) $prayerValues['ashar'] = $mappedVal;
+                elseif (str_contains($pName, 'maghrib') || str_contains($pName, 'magrib')) $prayerValues['maghrib'] = $mappedVal;
+                elseif (str_contains($pName, 'isya')) $prayerValues['isya'] = $mappedVal;
+                elseif (str_contains($pName, 'dhuha') && $mappedVal === 'good' && ! in_array('Dhuha', $sunnahNotes, true)) $sunnahNotes[] = 'Dhuha';
+                elseif (str_contains($pName, 'tahajud') && $mappedVal === 'good' && ! in_array('Tahajud', $sunnahNotes, true)) $sunnahNotes[] = 'Tahajud';
             }
 
             $badgeMap = function ($val) {
@@ -1095,6 +1225,70 @@ class MutabaahPortalService
             'semester' => "LAPORAN SEMESTER MUTABA'AH SANTRI",
         ];
 
+        // Rekap Kehadiran per Mata Pelajaran (LmsPresensi)
+        $subjectMap = [];
+        foreach ($lmsRows as $lr) {
+            $subjName = $lr->jadwalPelajaran?->subject?->name
+                ?? $lr->jadwalPelajaran?->subject?->nama
+                ?? $lr->session?->schedule?->subject?->name
+                ?? $lr->session?->schedule?->subject?->nama
+                ?? 'Pelajaran Kelas';
+            if (! isset($subjectMap[$subjName])) {
+                $subjectMap[$subjName] = [
+                    'subject_name' => $subjName,
+                    'hadir' => 0,
+                    'terlambat' => 0,
+                    'izin' => 0,
+                    'sakit' => 0,
+                    'alpa' => 0,
+                    'total' => 0,
+                    'percentage' => 0,
+                ];
+            }
+            $st = strtolower(trim((string) ($lr->status ?? $lr->status_hadir ?? '')));
+            if (in_array($st, ['h', 'hadir', 'present'])) $subjectMap[$subjName]['hadir']++;
+            elseif (in_array($st, ['t', 'terlambat', 'late'])) $subjectMap[$subjName]['terlambat']++;
+            elseif (in_array($st, ['i', 'izin'])) $subjectMap[$subjName]['izin']++;
+            elseif (in_array($st, ['s', 'sakit'])) $subjectMap[$subjName]['sakit']++;
+            else $subjectMap[$subjName]['alpa']++;
+            $subjectMap[$subjName]['total']++;
+        }
+        $subjectAttendance = collect(array_values($subjectMap))->map(function ($row) {
+            $row['percentage'] = $row['total'] > 0
+                ? (int) round((($row['hadir'] + $row['terlambat']) / $row['total']) * 100)
+                : 0;
+            return $row;
+        })->values()->all();
+
+        // Ringkasan Kedisiplinan (PointTransaction) pada periode laporan
+        $disciplineItems = [];
+        $positiveCount = 0;
+        $violationCount = 0;
+        if (Schema::hasTable('point_transactions')) {
+            $ptRows = \App\Models\PointTransaction::query()
+                ->where('student_id', $student->id)
+                ->whereBetween('transaction_date', [$startStr, $endStr])
+                ->orderByDesc('transaction_date')
+                ->limit(10)
+                ->get();
+            foreach ($ptRows as $pt) {
+                $isPos = (int) ($pt->points ?? 0) >= 0;
+                if ($isPos) $positiveCount++;
+                else $violationCount++;
+                $disciplineItems[] = [
+                    'date' => $pt->transaction_date ? Carbon::parse($pt->transaction_date)->translatedFormat('d M Y') : '-',
+                    'type' => $isPos ? 'baik' : 'pembinaan',
+                    'description' => $pt->description ?: ($isPos ? 'Catatan Kedisiplinan Baik' : 'Catatan Pembinaan'),
+                ];
+            }
+        }
+        $disciplineSummary = [
+            'total' => count($disciplineItems),
+            'positive_count' => $positiveCount,
+            'violation_count' => $violationCount,
+            'items' => $disciplineItems,
+        ];
+
         return [
             'doc_title' => $docTitleMap[$range] ?? "LAPORAN PERKEMBANGAN & MUTABA'AH PEKANAN",
             'range' => $range,
@@ -1102,6 +1296,8 @@ class MutabaahPortalService
             'date_to' => $endOfWeek->toDateString(),
             'scope' => $scope,
             'item_breakdown' => $itemBreakdown,
+            'subject_attendance' => $subjectAttendance,
+            'discipline_summary' => $disciplineSummary,
             'foundation_name' => $foundationName,
             'unit_name' => $unitName,
             'unit_motto' => $unitMotto,
