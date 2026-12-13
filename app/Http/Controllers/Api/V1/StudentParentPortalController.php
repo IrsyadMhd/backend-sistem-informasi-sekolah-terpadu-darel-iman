@@ -6735,6 +6735,14 @@ class StudentParentPortalController extends Controller
         $programType = $isBoarding ? 'boarding' : 'fullday';
         $programLabel = $isBoarding ? 'Boarding / Pesantren' : 'Fullday School';
 
+        $unit = $student->educationUnit ?? $student->kelas?->unitPendidikan;
+        $calendarCtx = app(CalendarOperationalResolverService::class)->resolveForUnitAndDate(
+            $today,
+            $unit,
+            $programType,
+            $student
+        );
+
         // 2. Presensi Gerbang / Harian (Attendance)
         $gateRecord = Attendance::query()
             ->where('student_id', $student->id)
@@ -6748,28 +6756,41 @@ class StudentParentPortalController extends Controller
 
         if (! $gateRecord) {
             $targetDate = Carbon::parse($today);
-            $schoolHoliday = PengumumanSekolah::query()
-                ->where('status_aktif', true)
-                ->where('mulai_tampil', '<=', $today)
-                ->where(function ($sub) use ($today) {
-                    $sub->whereNull('selesai_tampil')->orWhere('selesai_tampil', '>=', $today);
-                })
-                ->where(function ($sub) {
-                    $sub->whereIn('data_tambahan->kategori', ['libur_sekolah', 'libur_semester', 'libur_nasional', 'cuti_bersama', 'libur'])
-                        ->orWhere('judul_pengumuman', 'like', '%libur%');
-                })
-                ->first();
+            $isCalendarHoliday = (bool) ($calendarCtx['is_holiday'] ?? false)
+                && (($calendarCtx['source_type'] ?? '') !== 'dormitory_permit');
+            $isDormitoryLeave = ($calendarCtx['source_type'] ?? '') === 'dormitory_permit';
 
-            if ($schoolHoliday) {
+            if ($isCalendarHoliday) {
                 $gateStatus = 'libur';
-                $gateStatusLabel = str_contains(strtolower($schoolHoliday->judul_pengumuman), 'semester')
-                    ? 'Libur Semester'
-                    : 'Libur Sekolah';
+                $gateStatusLabel = $calendarCtx['reason'] ?: 'Libur Sekolah';
                 $gateIsHoliday = true;
-            } elseif ($targetDate->isWeekend() && ! $this->isStudentBoardingOrScheduledOnDate($student, $targetDate)) {
-                $gateStatus = 'libur';
-                $gateStatusLabel = 'Libur Akhir Pekan';
-                $gateIsHoliday = true;
+            } elseif ($isDormitoryLeave) {
+                $gateStatus = 'izin';
+                $gateStatusLabel = $calendarCtx['reason'] ?: 'Sedang Pulang / Izin Asrama';
+            } else {
+                $schoolHoliday = PengumumanSekolah::query()
+                    ->where('status_aktif', true)
+                    ->where('mulai_tampil', '<=', $today)
+                    ->where(function ($sub) use ($today) {
+                        $sub->whereNull('selesai_tampil')->orWhere('selesai_tampil', '>=', $today);
+                    })
+                    ->where(function ($sub) {
+                        $sub->whereIn('data_tambahan->kategori', ['libur_sekolah', 'libur_semester', 'libur_nasional', 'cuti_bersama', 'libur'])
+                            ->orWhere('judul_pengumuman', 'like', '%libur%');
+                    })
+                    ->first();
+
+                if ($schoolHoliday) {
+                    $gateStatus = 'libur';
+                    $gateStatusLabel = str_contains(strtolower($schoolHoliday->judul_pengumuman), 'semester')
+                        ? 'Libur Semester'
+                        : 'Libur Sekolah';
+                    $gateIsHoliday = true;
+                } elseif ($targetDate->isWeekend() && ! $this->isStudentBoardingOrScheduledOnDate($student, $targetDate)) {
+                    $gateStatus = 'libur';
+                    $gateStatusLabel = 'Libur Akhir Pekan';
+                    $gateIsHoliday = true;
+                }
             }
         }
 
@@ -8227,6 +8248,7 @@ class StudentParentPortalController extends Controller
                 'activities' => $activities,
                 'gate' => $gateInfo,
                 'attendance' => $gateInfo,
+                'calendar_context' => $calendarCtx,
                 'lessons' => [
                     'total_recorded' => $totalLessonRecorded,
                     'hadir_count' => $hadirCount,
