@@ -259,6 +259,21 @@ class LmsRaporController extends Controller
             return response()->json(['success' => false, 'message' => 'Rapor Digital tidak ditemukan.'], 404);
         }
 
+        $targetStudentId = $rapor->siswa_id ?? $rapor->student_id ?? null;
+        if ($targetStudentId) {
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $targetStudentId,
+                title: 'Rapor Digital Telah Terbit',
+                body: 'Rapor digital hasil belajar ananda telah resmi dipublikasikan dan dapat dilihat melalui menu Penilaian & Rapor.',
+                channel: 'rapor',
+                metadata: [
+                    'type' => 'rapor_published',
+                    'rapor_id' => (string) $rapor->id,
+                ],
+                includeStudent: true
+            );
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Rapor Digital berhasil dipublikasikan.',

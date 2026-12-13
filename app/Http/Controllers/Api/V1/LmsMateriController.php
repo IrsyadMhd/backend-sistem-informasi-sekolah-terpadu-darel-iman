@@ -139,6 +139,23 @@ class LmsMateriController extends Controller
 
         $materi = $this->materiService->simpan($data, $file);
 
+        $targetKelasId = $materi->kelas_id ?? $materi->modulAjar?->kelas_id ?? ($data['kelas_id'] ?? null);
+        if ($targetKelasId && ($materi->status_publikasi ?? 'published') !== 'draft') {
+            $judul = $materi->judul_materi ?? $materi->judul ?? 'Materi Baru';
+            $mapel = $materi->mataPelajaran?->nama ?? $materi->subject?->name ?? null;
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForClass(
+                kelasId: (string) $targetKelasId,
+                title: 'Materi Pembelajaran Baru',
+                body: 'Guru menerbitkan materi baru' . ($mapel ? " ({$mapel})" : '') . ": {$judul}.",
+                channel: 'lms_materi',
+                metadata: [
+                    'type' => 'lms_materi_new',
+                    'materi_id' => (string) $materi->id,
+                ],
+                includeStudent: true
+            );
+        }
+
         return response()->json([
             'status' => 'success',
             'message' => 'Materi Pembelajaran berhasil disimpan.',

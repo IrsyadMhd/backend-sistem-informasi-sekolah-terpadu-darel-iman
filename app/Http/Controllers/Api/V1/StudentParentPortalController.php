@@ -7648,6 +7648,52 @@ class StudentParentPortalController extends Controller
             }
         } catch (\Throwable $e) {}
 
+        // 6b. Tugas Baru Diterbitkan Guru Hari Ini (LmsPenugasan)
+        try {
+            if (! empty($studentClasses)) {
+                $todayNewTasks = \App\Models\LmsPenugasan::query()
+                    ->with(['subject', 'teacher', 'employee'])
+                    ->whereIn('kelas_id', $studentClasses)
+                    ->where('is_published', true)
+                    ->whereDate('created_at', $today)
+                    ->latest('created_at')
+                    ->take(3)
+                    ->get();
+
+                foreach ($todayNewTasks as $task) {
+                    $taskCarbon = Carbon::parse($task->created_at)->timezone('Asia/Jakarta');
+                    if ($isViewingTodayDate && $taskCarbon->gt($nowWib)) {
+                        continue;
+                    }
+                    $subjectName = $task->subject?->name ?? $task->subject?->nama ?? null;
+                    $taskTitle = $task->judul_tugas ?? $task->judul ?? 'Tugas Baru';
+                    $deadlineLabel = $task->deadline ? ('Batas: ' . Carbon::parse($task->deadline)->timezone('Asia/Jakarta')->isoFormat('D MMM HH:mm') . ' WIB') : null;
+                    $teacherName = $task->teacher?->full_name ?? $task->employee?->full_name ?? null;
+
+                    $activities[] = [
+                        'id' => 'tugas-baru-' . $task->id,
+                        'raw_time' => $taskCarbon->format('Y-m-d H:i:s'),
+                        'type' => 'tugas',
+                        'title' => 'Tugas baru' . ($subjectName ? ' ' . $subjectName : ''),
+                        'subtitle' => trim($taskTitle . ($deadlineLabel ? ' • ' . $deadlineLabel : '')),
+                        'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                        'time_label' => $taskCarbon->format('H:i'),
+                        'is_past' => ! $isViewingTodayDate,
+                        'badge_label' => 'Tugas Baru',
+                        'badge_type' => 'amber',
+                        'has_red_dot' => true,
+                        'icon' => 'clipboard-text-outline',
+                        'icon_bg' => '#FFFBEB',
+                        'icon_color' => '#D97706',
+                        'screen' => 'Tugas',
+                        'screen_label' => 'Buka Tugas LMS',
+                        'verifier_role' => 'Guru Pengampu',
+                        'verifier_name' => $teacherName,
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {}
+
         // 7. Pengisian Mutabaah Harian (tampil jika terdapat catatan amalan harian terisi)
         try {
             // Hanya anggap "terisi" bila ada nilai amalan nyata. Baris placeholder 'system'
