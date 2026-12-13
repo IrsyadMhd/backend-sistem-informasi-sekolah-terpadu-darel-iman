@@ -713,6 +713,14 @@ class AttendanceWorkflowController extends Controller
         $permission->update($data + ['reviewed_by' => $request->user()->id, 'reviewed_at' => now()]);
         $this->audit->record($request, 'review_permission', $permission, null, $permission->toArray(), $data['review_notes'] ?? null);
 
+        // Sinkronkan status izin/sakit ke presensi harian & presensi mapel
+        // (approved -> tulis IZIN/SAKIT; rejected/needs_revision -> cabut baris hasil sinkron).
+        try {
+            app(\App\Services\PermissionAttendanceSyncService::class)->syncForPermission($permission->fresh());
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::error('Permission attendance sync failed: ' . $e->getMessage(), ['permission_id' => $permission->id]);
+        }
+
         if ($permission->student_id) {
             $statusLabel = match ($data['status']) {
                 'approved' => 'Disetujui',

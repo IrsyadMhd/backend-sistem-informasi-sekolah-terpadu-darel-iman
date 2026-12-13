@@ -7522,13 +7522,21 @@ class StudentParentPortalController extends Controller
 
         // 7. Pengisian Mutabaah Harian (tampil jika terdapat catatan amalan harian terisi)
         try {
+            // Hanya anggap "terisi" bila ada nilai amalan nyata. Baris placeholder 'system'
+            // (dibuat otomatis saat portal membuka layar Mutabaah) tidak dihitung sebagai pengisian.
             $hasFilledMutabaah = $mutabaahHeader && (
                 (int) $mutabaahHeader->good_count > 0
                 || (int) $mutabaahHeader->less_count > 0
                 || (int) $mutabaahHeader->not_done_count > 0
                 || (int) $mutabaahHeader->na_count > 0
-                || $mutabaahHeader->score !== null
-                || DB::table('mutabaah_daily_details')->where('daily_header_id', $mutabaahHeader->id)->exists()
+                || DB::table('mutabaah_daily_details')
+                    ->where('daily_header_id', $mutabaahHeader->id)
+                    ->where(function ($q) {
+                        $q->whereNotNull('status_value')
+                            ->orWhereNotNull('numeric_value')
+                            ->orWhere(fn ($t) => $t->whereNotNull('text_value')->where('text_value', '!=', ''));
+                    })
+                    ->exists()
             );
             if ($hasFilledMutabaah) {
                 $mutCarbon = $mutabaahHeader->updated_at 
@@ -7566,7 +7574,12 @@ class StudentParentPortalController extends Controller
                             ? "{$previewNames} (+{$extraCount} agenda lainnya)"
                             : $previewNames;
                     } else {
-                        $mutSubtitle = (int) $mutabaahHeader->good_count . ' kegiatan terlaksana';
+                        $filledCount = collect($mutabaahItems)->filter(fn ($it) => ($it['status_value'] ?? null) !== null
+                            || ($it['numeric_value'] ?? null) !== null
+                            || trim((string) ($it['text_value'] ?? '')) !== '')->count();
+                        $mutSubtitle = $filledCount > 0
+                            ? "{$filledCount} amalan tercatat"
+                            : (int) $mutabaahHeader->good_count . ' kegiatan terlaksana';
                     }
 
                     $activities[] = [
