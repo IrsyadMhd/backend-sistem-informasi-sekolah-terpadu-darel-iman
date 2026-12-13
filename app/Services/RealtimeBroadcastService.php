@@ -94,12 +94,14 @@ class RealtimeBroadcastService
                         $parentUserIds->push($pPivot->user_id);
                     }
                 }
-                // Fallback relasi pivot table parent_students
-                $pivotParents = DB::table('parent_students')
-                    ->join('parents', 'parent_students.parent_id', '=', 'parents.id')
-                    ->where('parent_students.student_id', $studentId)
-                    ->whereNotNull('parents.user_id')
-                    ->pluck('parents.user_id');
+                // Fallback relasi pivot table student_parents
+                $pivotParents = \Illuminate\Support\Facades\Schema::hasTable('student_parents')
+                    ? DB::table('student_parents')
+                        ->join('parents', 'student_parents.parent_id', '=', 'parents.id')
+                        ->where('student_parents.student_id', $studentId)
+                        ->whereNotNull('parents.user_id')
+                        ->pluck('parents.user_id')
+                    : collect();
                 $parentUserIds = $parentUserIds->concat($pivotParents)->unique()->filter();
 
                 $studentName = $student->nama_lengkap ?? $student->full_name ?? 'Ananda';

@@ -231,11 +231,13 @@ class LmsPenugasanController extends Controller
                     ->pluck('user_id')
                 : collect();
 
-            $pivotParentUserIds = \Illuminate\Support\Facades\DB::table('parent_students')
-                ->join('parents', 'parent_students.parent_id', '=', 'parents.id')
-                ->whereIn('parent_students.student_id', $studentIds)
-                ->whereNotNull('parents.user_id')
-                ->pluck('parents.user_id');
+            $pivotParentUserIds = \Illuminate\Support\Facades\Schema::hasTable('student_parents')
+                ? \Illuminate\Support\Facades\DB::table('student_parents')
+                    ->join('parents', 'student_parents.parent_id', '=', 'parents.id')
+                    ->whereIn('student_parents.student_id', $studentIds)
+                    ->whereNotNull('parents.user_id')
+                    ->pluck('parents.user_id')
+                : collect();
 
             $studentUserIds = $students->pluck('user_id')->filter();
             $recipientIds = $directParentUserIds

@@ -82,6 +82,32 @@ class KoperasiWalletApiController extends Controller
 
         $result = $this->walletService->chargeForKoperasi($validated);
 
+        if (! empty($result['success'])) {
+            try {
+                $txData = $result['data'] ?? [];
+                $studentId = $txData['student_id'] ?? $validated['student_id'] ?? null;
+                if ($studentId) {
+                    $merchant = $validated['merchant_name'] ?? 'Koperasi Sekolah';
+                    $amountFmt = 'Rp ' . number_format((int) $validated['amount'], 0, ',', '.');
+                    $balanceAfter = isset($txData['balance_after']) ? ' Sisa saldo: Rp ' . number_format((int) $txData['balance_after'], 0, ',', '.') . '.' : '';
+                    $studentName = $txData['student_name'] ?? 'Ananda';
+                    app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                        studentId: (string) $studentId,
+                        title: 'Transaksi Belanja Dompet Santri',
+                        body: "{$studentName} melakukan transaksi belanja sebesar {$amountFmt} di {$merchant}.{$balanceAfter}",
+                        channel: 'wallet',
+                        metadata: [
+                            'type' => 'wallet_charge',
+                            'amount' => (int) $validated['amount'],
+                            'merchant_name' => $merchant,
+                            'reference_no' => $validated['reference_no'] ?? null,
+                        ],
+                        includeStudent: true
+                    );
+                }
+            } catch (\Throwable) {}
+        }
+
         return response()->json($result, $result['http_status'] ?? 200);
     }
 
