@@ -6760,14 +6760,47 @@ class StudentParentPortalController extends Controller
         }
 
         $validated = $request->validate([
+            'action' => 'nullable|string|in:approve,reject',
             'notes_teacher' => 'nullable|string|max:500',
             'nilai' => 'nullable|string|in:Mumtaz,Lancar,Mutqin,Jayyid Jiddan,Jayyid,Perlu Latihan',
         ]);
 
+        $action = $validated['action'] ?? 'approve';
         $teacherName = $user ? ($user->nama_lengkap ?? $user->name ?? $user->full_name ?? null) : null;
         $nilai = $validated['nilai'] ?? null;
 
         $meta = is_array($log->metadata) ? $log->metadata : [];
+
+        if ($action === 'reject') {
+            $meta['rejected_at'] = now()->toIso8601String();
+            $meta['rejected_by'] = $teacherName;
+            $log->update([
+                'murajaah_status' => 'pending_home',
+                'notes_teacher' => $validated['notes_teacher'] ?? $log->notes_teacher,
+                'metadata' => $meta,
+            ]);
+
+            try {
+                $student = Student::find($log->student_id);
+                $surahName = $log->murajaah_required_surah_name ?: ($log->hafalan_surah_name ?: 'Al-Qur\'an');
+                app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                    studentId: (string) $log->student_id,
+                    title: 'Murajaah Perlu Diulang Kembali',
+                    body: "Ustadz/Guru meminta Ananda " . ($student?->full_name ?? 'Santri') . " mengulang kembali Murajaah Surah {$surahName} bersama Orang Tua.",
+                    channel: 'tahfizh',
+                    metadata: ['type' => 'tahfizh', 'log_id' => (string) $log->id],
+                    includeStudent: true
+                );
+            } catch (\Throwable) {}
+
+            return response()->json([
+                'success' => true,
+                'status' => 'success',
+                'message' => 'Murajaah dikembalikan ke Orang Tua untuk diulang kembali.',
+                'data' => $log,
+            ]);
+        }
+
         $meta['approved_at'] = now()->toIso8601String();
         $meta['approved_by'] = $teacherName;
         if ($nilai !== null) {
@@ -6788,12 +6821,24 @@ class StudentParentPortalController extends Controller
             ->whereIn('murajaah_status', ['pending_home', 'submitted_by_parent'])
             ->update(['murajaah_status' => 'approved']);
 
-        // Sinkronisasi capaian ayat siswa
+        // Sinkronisasi capaian ayat siswa & kirim notifikasi konfirmasi ke Orang Tua
         $student = Student::find($log->student_id);
         if ($student) {
             try {
                 app(\App\Services\TahfizhAchievementService::class)->synchronize($student);
             } catch (\Throwable $e) {}
+
+            try {
+                $surahName = $log->murajaah_required_surah_name ?: ($log->hafalan_surah_name ?: 'Al-Qur\'an');
+                app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                    studentId: (string) $student->id,
+                    title: 'Murajaah Dikonfirmasi Pembimbing',
+                    body: "Murajaah Ananda {$student->full_name} (Surah {$surahName}) telah dikonfirmasi oleh {$teacherName}. Ananda sudah dapat melanjutkan hafalan baru.",
+                    channel: 'tahfizh',
+                    metadata: ['type' => 'tahfizh', 'log_id' => (string) $log->id],
+                    includeStudent: true
+                );
+            } catch (\Throwable) {}
         }
 
         return response()->json([

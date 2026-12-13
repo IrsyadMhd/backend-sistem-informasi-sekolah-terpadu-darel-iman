@@ -337,6 +337,23 @@ class TahfizhController extends Controller
                     'verifier_name' => $teacherName,
                 ]);
             } catch (\Throwable) {}
+
+            // Notifikasi Orang Tua & Siswa (seragam dengan Musyrif & Guru)
+            try {
+                $surahDisplay = $log->hafalan_surah_name ?: ($log->tilawah_text ?: ($log->murajaah_text ?: 'Al-Qur\'an'));
+                $ayahSuffix = ($log->hafalan_ayah_start && $log->hafalan_ayah_end)
+                    ? " (Ayat {$log->hafalan_ayah_start}–{$log->hafalan_ayah_end})"
+                    : '';
+                $studentName = $student?->full_name ?? 'Ananda';
+                app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                    studentId: (string) $log->student_id,
+                    title: 'Setoran Tahfizh Santri',
+                    body: "Ananda {$studentName} telah menyetorkan {$normType} Surah {$surahDisplay}{$ayahSuffix}.",
+                    channel: 'tahfizh',
+                    metadata: ['type' => 'tahfizh', 'log_id' => (string) $log->id],
+                    includeStudent: true
+                );
+            } catch (\Throwable) {}
         }
 
         return response()->json([

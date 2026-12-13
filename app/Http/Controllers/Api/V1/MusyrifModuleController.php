@@ -240,9 +240,31 @@ class MusyrifModuleController extends Controller
                 ->first();
         }
 
+        // Cek apakah santri memiliki tanggungan Murajaah wajib yang belum selesai/dikonfirmasi
+        $pendingMurajaahLog = TahfizhDailyLog::where('student_id', $request->student_id)
+            ->where('murajaah_required', true)
+            ->whereIn('murajaah_status', ['pending_home', 'submitted_by_parent'])
+            ->orderBy('record_date', 'desc')
+            ->orderBy('created_at', 'desc')
+            ->first();
+
+        $pendingMurajaah = $pendingMurajaahLog ? [
+            'id' => $pendingMurajaahLog->id,
+            'surah_number' => $pendingMurajaahLog->murajaah_required_surah_number ?: $pendingMurajaahLog->hafalan_surah_number,
+            'surah_name' => $pendingMurajaahLog->murajaah_required_surah_name ?: $pendingMurajaahLog->hafalan_surah_name,
+            'ayah_start' => $pendingMurajaahLog->murajaah_required_ayah_start ?: $pendingMurajaahLog->hafalan_ayah_start,
+            'ayah_end' => $pendingMurajaahLog->murajaah_required_ayah_end ?: $pendingMurajaahLog->hafalan_ayah_end,
+            'status' => $pendingMurajaahLog->murajaah_status,
+            'record_date' => $pendingMurajaahLog->record_date,
+            'notes_parent' => $pendingMurajaahLog->notes_parent,
+            'signature_parent' => $pendingMurajaahLog->signature_parent,
+            'audio_url' => $pendingMurajaahLog->audio_url,
+        ] : null;
+
         return response()->json([
             'success' => true,
             'data' => $lastLog,
+            'pending_murajaah' => $pendingMurajaah,
         ]);
     }
 
@@ -258,6 +280,7 @@ class MusyrifModuleController extends Controller
             'surah_number' => 'required|integer|min:1|max:114',
             'ayat_start' => 'required|integer|min:1',
             'ayat_end' => 'required|integer|gte:ayat_start',
+            'baris' => 'nullable|integer|min:0',
             'kelancaran' => 'nullable|string|max:100',
             'tajwid' => 'nullable|string|max:100',
             'makhraj' => 'nullable|string|max:100',
@@ -265,11 +288,19 @@ class MusyrifModuleController extends Controller
             'notes_student' => 'nullable|string',
             'notes' => 'nullable|string',
             'record_date' => 'nullable|date',
+            'murajaah_required' => 'nullable|boolean',
         ]);
 
         $student = Student::findOrFail($validated['student_id']);
         $this->assertStudentAccess($student, $request->user());
         $surah = DB::table('quran_surahs')->where('nomor', $validated['surah_number'])->first();
+
+        if ($surah && (int) $validated['ayat_end'] > (int) $surah->jumlah_ayat) {
+            return response()->json([
+                'success' => false,
+                'message' => "Nomor ayat melebihi jumlah ayat Surah {$surah->nama_latin} ({$surah->jumlah_ayat} ayat).",
+            ], 422);
+        }
 
         // 1. Normalisasi jenis kegiatan ke format kanonis backend
         $rawType = trim((string) $validated['type']);
@@ -280,13 +311,48 @@ class MusyrifModuleController extends Controller
             default => 'Ziyadah',
         };
 
+        // Cegah lanjut hafalan baru (Ziyadah/Tasmi/Ujian) jika masih ada kewajiban Murajaah yang belum selesai/dikonfirmasi
+        if ($normType !== 'Murajaah') {
+            $activeMurajaah = TahfizhDailyLog::where('student_id', $student->id)
+                ->where('murajaah_required', true)
+                ->whereIn('murajaah_status', ['pending_home', 'submitted_by_parent'])
+                ->orderBy('record_date', 'desc')
+                ->orderBy('created_at', 'desc')
+                ->first();
+
+            if ($activeMurajaah) {
+                $mSurah = $activeMurajaah->murajaah_required_surah_name ?: $activeMurajaah->hafalan_surah_name;
+                $mStart = $activeMurajaah->murajaah_required_ayah_start ?: $activeMurajaah->hafalan_ayah_start;
+                $mEnd = $activeMurajaah->murajaah_required_ayah_end ?: $activeMurajaah->hafalan_ayah_end;
+                $statusHint = $activeMurajaah->murajaah_status === 'submitted_by_parent'
+                    ? 'Sudah diulang Orang Tua dan menunggu konfirmasi Guru/Musyrif.'
+                    : 'Belum diulang bersama Orang Tua di rumah.';
+
+                return response()->json([
+                    'success' => false,
+                    'message' => "Santri masih memiliki kewajiban Murajaah/Pengulangan: Surah {$mSurah} (Ayat {$mStart}–{$mEnd}). {$statusHint} Harap selesaikan & konfirmasi murajaah terlebih dahulu sebelum melanjutkan hafalan baru.",
+                    'pending_murajaah' => [
+                        'id' => $activeMurajaah->id,
+                        'surah_name' => $mSurah,
+                        'ayah_start' => $mStart,
+                        'ayah_end' => $mEnd,
+                        'status' => $activeMurajaah->murajaah_status,
+                    ],
+                ], 422);
+            }
+        }
+
         // 2. Susun metadata JSONB terstruktur
+        $juz = (!empty($validated['juz']) && is_numeric($validated['juz']))
+            ? (int) $validated['juz']
+            : (TahfizhDailyLog::getJuzFromSurahAndAyah((int) $validated['surah_number'], (int) $validated['ayat_start']) ?? null);
+
         $metadata = [
             'type' => $normType,
         ];
 
-        if (!empty($validated['juz']) && is_numeric($validated['juz'])) {
-            $metadata['juz'] = (int) $validated['juz'];
+        if ($juz) {
+            $metadata['juz'] = $juz;
         }
 
         if (!empty($validated['kelancaran'])) {
@@ -306,7 +372,7 @@ class MusyrifModuleController extends Controller
         }
 
         // 3. Format notes_teacher dengan mempertahankan ringkasan evaluasi dan teks catatan asli
-        $userNotes = $validated['notes_teacher'] ?? ($validated['notes'] ?? ($request->input('notes') ?? ''));
+        $userNotes = trim((string) ($validated['notes_teacher'] ?? ($validated['notes'] ?? ($request->input('notes') ?? ''))));
 
         $headerParts = [];
         if (!empty($metadata['juz'])) {
@@ -327,29 +393,49 @@ class MusyrifModuleController extends Controller
         }
 
         $summaryTag = "[{$normType}" . (!empty($headerParts) ? ' - ' . implode(' | ', $headerParts) : '') . ']';
-        $fullNotesTeacher = trim($summaryTag . ' ' . trim((string) $userNotes));
+        $fullNotesTeacher = str_starts_with($userNotes, '[')
+            ? $userNotes
+            : trim($summaryTag . ' ' . $userNotes);
 
         $recordDate = $validated['record_date'] ?? now()->toDateString();
         $dayName = Carbon::parse($recordDate)->locale('id')->isoFormat('dddd');
         $isMurajaah = $normType === 'Murajaah';
-        $hafalanBaris = $isMurajaah ? 0 : ((int) $validated['ayat_end'] - (int) $validated['ayat_start'] + 1);
+        $murajaahRequired = array_key_exists('murajaah_required', $validated) && $validated['murajaah_required'] !== null
+            ? (bool) $validated['murajaah_required']
+            : $isMurajaah;
+        $hafalanBaris = $isMurajaah
+            ? 0
+            : (!empty($validated['baris']) ? (int) $validated['baris'] : ((int) $validated['ayat_end'] - (int) $validated['ayat_start'] + 1));
         $murajaahLembar = $isMurajaah ? max(1, round(((int) $validated['ayat_end'] - (int) $validated['ayat_start'] + 1) / 15, 1)) : 0;
         $murajaahText = $isMurajaah ? "Surah " . ($surah?->nama_latin ?? "Surah {$validated['surah_number']}") . " ({$validated['ayat_start']}–{$validated['ayat_end']})" : null;
+
+        $authUser = $request->user();
+        $teacher = $authUser ? \App\Models\Teacher::where('user_id', $authUser->id)->first() : null;
+        $employee = $authUser ? \App\Models\Employee::where('user_id', $authUser->id)->first() : null;
+        $surahNameDisplay = $surah?->nama_latin ?? "Surah ke-{$validated['surah_number']}";
 
         $log = TahfizhDailyLog::create([
             'student_id' => $student->id,
             'class_id' => $student->kelas_id ?? $student->class_id,
-            'teacher_id' => $request->user()?->id,
+            'teacher_id' => $teacher?->id ?? $employee?->id ?? $authUser?->id,
             'record_date' => $recordDate,
             'day_name' => $dayName,
             'hafalan_surah_number' => $validated['surah_number'],
-            'hafalan_surah_name' => $surah?->nama_latin ?? "Surah ke-{$validated['surah_number']}",
+            'hafalan_surah_name' => $surahNameDisplay,
             'hafalan_ayah_start' => $validated['ayat_start'],
             'hafalan_ayah_end' => $validated['ayat_end'],
             'hafalan_baris' => $hafalanBaris,
             'murajaah_lembar' => $murajaahLembar,
             'murajaah_text' => $murajaahText,
+            'murajaah_required' => $murajaahRequired,
+            'murajaah_status' => $murajaahRequired ? 'pending_home' : 'none',
+            'murajaah_required_surah_number' => $murajaahRequired ? $validated['surah_number'] : null,
+            'murajaah_required_surah_name' => $murajaahRequired ? $surahNameDisplay : null,
+            'murajaah_required_ayah_start' => $murajaahRequired ? $validated['ayat_start'] : null,
+            'murajaah_required_ayah_end' => $murajaahRequired ? $validated['ayat_end'] : null,
             'notes_teacher' => $fullNotesTeacher,
+            'signature_teacher' => $employee?->nama_lengkap ?? $authUser?->name ?? $teacher?->full_name,
+            'status' => 'verified',
             'metadata' => $metadata,
         ]);
 
@@ -390,12 +476,16 @@ class MusyrifModuleController extends Controller
                 ? " (Ayat {$log->hafalan_ayah_start}–{$log->hafalan_ayah_end})"
                 : '';
             $logType = is_array($log->metadata) ? ($log->metadata['type'] ?? 'Tahfizh') : 'Tahfizh';
+            $notifTitle = $murajaahRequired ? 'Wajib Murajaah / Pengulangan Tahfizh' : 'Setoran Tahfizh Santri';
+            $notifBody = $murajaahRequired
+                ? "Ananda {$student->full_name} diminta mengulang (Murajaah) Surah {$surahDisplay}{$ayahSuffix} bersama Orang Tua sebelum melanjutkan hafalan berikutnya."
+                : "Ananda {$student->full_name} telah menyetorkan {$logType} Surah {$surahDisplay}{$ayahSuffix}.";
             app(ParentStudentNotificationService::class)->notifyForStudent(
                 studentId: (string) $student->id,
-                title: 'Setoran Tahfizh Santri',
-                body: "Ananda {$student->full_name} telah menyetorkan {$logType} Surah {$surahDisplay}{$ayahSuffix}.",
+                title: $notifTitle,
+                body: $notifBody,
                 channel: 'tahfizh',
-                metadata: ['type' => 'tahfizh', 'log_id' => (string) $log->id],
+                metadata: ['type' => 'tahfizh', 'log_id' => (string) $log->id, 'murajaah_required' => $murajaahRequired],
                 includeStudent: true
             );
         } catch (\Throwable) {}

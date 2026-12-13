@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Notification;
 use App\Models\Student;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class ParentStudentNotificationService
 {
@@ -95,11 +96,13 @@ class ParentStudentNotificationService
                     ->pluck('user_id')
                 : collect();
 
-            $pivotParentUserIds = DB::table('parent_students')
-                ->join('parents', 'parent_students.parent_id', '=', 'parents.id')
-                ->whereIn('parent_students.student_id', $ids)
-                ->whereNotNull('parents.user_id')
-                ->pluck('parents.user_id');
+            $pivotParentUserIds = Schema::hasTable('student_parents')
+                ? DB::table('student_parents')
+                    ->join('parents', 'student_parents.parent_id', '=', 'parents.id')
+                    ->whereIn('student_parents.student_id', $ids)
+                    ->whereNotNull('parents.user_id')
+                    ->pluck('parents.user_id')
+                : collect();
 
             $recipientIds = $directParentUserIds->concat($pivotParentUserIds);
             if ($includeStudent) {
