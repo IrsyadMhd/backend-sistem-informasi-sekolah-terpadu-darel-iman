@@ -459,6 +459,15 @@
         </tbody>
     </table>
 
+    @if(!empty($discipline_summary['items']))
+    <div class="notes-card" style="margin-top: 4px; margin-bottom: 8px; background-color: #f8fafc; border-color: #cbd5e1;">
+        <strong>Catatan Kedisiplinan ({{ $discipline_summary['positive_count'] ?? 0 }} Baik · {{ $discipline_summary['violation_count'] ?? 0 }} Pembinaan):</strong><br>
+        @foreach(array_slice($discipline_summary['items'], 0, 5) as $dItem)
+            • [{{ $dItem['date'] }}] {{ $dItem['description'] }}<br>
+        @endforeach
+    </div>
+    @endif
+
     <!-- 6. BAGIAN 2: MUTABA'AH SHALAT FARDHU 5 WAKTU & AMALAN SUNNAH -->
     <div class="section-header">2. Rekapitulasi Shalat Fardhu 5 Waktu & Amalan Sunnah</div>
     <table class="report-table">
@@ -519,8 +528,39 @@
         </tbody>
     </table>
 
-    <!-- 8. BAGIAN 4: CATATAN & EVALUASI PEMBIMBING -->
-    <div class="section-header" style="background-color: #0369A1;">4. Catatan & Bimbingan Wali Kelas / Musyrif</div>
+    <!-- 8. BAGIAN 4: KEHADIRAN MATA PELAJARAN -->
+    <div class="section-header" style="background-color: #4338CA;">4. Rekapitulasi Kehadiran Mata Pelajaran</div>
+    <table class="report-table">
+        <thead>
+            <tr>
+                <th style="width: 44%;">Mata Pelajaran</th>
+                <th style="width: 14%;">Hadir</th>
+                <th style="width: 14%;">Izin / Sakit</th>
+                <th style="width: 14%;">Alpa</th>
+                <th style="width: 14%;">Persentase</th>
+            </tr>
+        </thead>
+        <tbody>
+            @forelse($subject_attendance ?? [] as $sa)
+            <tr>
+                <td class="text-left font-bold">{{ $sa['subject_name'] }}</td>
+                <td class="text-center">{{ ($sa['hadir'] ?? 0) + ($sa['terlambat'] ?? 0) }}</td>
+                <td class="text-center">{{ ($sa['izin'] ?? 0) + ($sa['sakit'] ?? 0) }}</td>
+                <td class="text-center">{{ $sa['alpa'] ?? 0 }}</td>
+                <td class="text-center font-bold">{{ $sa['percentage'] ?? 0 }}%</td>
+            </tr>
+            @empty
+            <tr>
+                <td colspan="5" class="text-center" style="color: #64748b; padding: 6px;">
+                    Belum ada rekaman presensi mata pelajaran pada periode ini.
+                </td>
+            </tr>
+            @endforelse
+        </tbody>
+    </table>
+
+    <!-- 9. BAGIAN 5: CATATAN & EVALUASI PEMBIMBING -->
+    <div class="section-header" style="background-color: #0369A1;">5. Catatan & Bimbingan Wali Kelas / Musyrif</div>
     <div class="notes-card">
         <strong>Pesan Pembimbing:</strong><br>
         {{ $supervisor_notes ?? 'Alhamdulillah ananda menunjukkan akhlak yang mulia, kedisiplinan yang baik, dan semangat dalam mengikuti halaqah Al-Qur\'an serta KBM sekolah. Mohon orang tua senantiasa mendampingi dan memotivasi shalat fardhu berjamaah serta muraja\'ah mandiri saat berada di rumah.' }}

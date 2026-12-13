@@ -1134,6 +1134,38 @@ class DormitoryPermitController extends Controller
             ? "Ananda diserahterimakan TERLAMBAT {$lateMinutes} menit (Batas: " . $scheduledReturn->format('H:i') . ', Tiba: ' . $now->format('H:i') . ').'
             : "Ananda kembali TEPAT WAKTU pada pukul " . $now->format('H:i') . ' WIB.';
 
+        // Kirim notifikasi real-time ke Musyrif / PIC terkait bahwa orang tua telah melaporkan pengantaran kembali
+        $musyrifEmpIds = array_values(array_unique(array_filter([
+            $permit->approved_by_musyrif_id,
+            $permit->pic_employee_id,
+        ])));
+        $musyrifUserIds = ! empty($musyrifEmpIds)
+            ? Employee::query()->whereIn('id', $musyrifEmpIds)->whereNotNull('user_id')->pluck('user_id')->map(fn ($id) => (string) $id)->all()
+            : [];
+        if ($permit->checked_out_by) {
+            $musyrifUserIds[] = (string) $permit->checked_out_by;
+        }
+        $guardianLabel = $validated['guardian_name'] ?? ($parent?->nama_lengkap ?? 'Orang Tua / Wali');
+        foreach (array_values(array_unique(array_filter($musyrifUserIds))) as $musyrifUserId) {
+            try {
+                \App\Models\Notification::deliver(
+                    userId: $musyrifUserId,
+                    title: $isLate ? 'Pengantaran Kembali Santri (Terlambat)' : 'Pengantaran Kembali Santri di Gerbang',
+                    body: "{$guardianLabel} melaporkan pengantaran kembali {$student->full_name} (#{$permit->permit_number}). {$statusMsg}",
+                    channel: 'dormitory_permit',
+                    metadata: [
+                        'type' => 'dormitory_parent_dropoff',
+                        'permit_id' => (string) $permit->id,
+                        'student_id' => (string) $student->id,
+                        'is_late' => $isLate,
+                        'late_minutes' => $lateMinutes,
+                    ]
+                );
+            } catch (\Throwable) {
+                // Jangan gagalkan transaksi pengantaran jika notifikasi gagal
+            }
+        }
+
         return response()->json([
             'status' => 'success',
             'message' => "Pengantaran ananda {$student->full_name} ke asrama pondok berhasil dicatat. {$statusMsg}",

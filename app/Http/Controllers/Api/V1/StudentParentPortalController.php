@@ -430,7 +430,8 @@ class StudentParentPortalController extends Controller
         bool $hasWorshipHadir,
         ?PengumumanSekolah $schoolHoliday,
         array $scheduleWindow,
-        bool $isBoarding
+        bool $isBoarding,
+        ?DormitoryPermit $activeOutPermit = null
     ): array {
         $nowWib = $today->copy()->timezone('Asia/Jakarta');
         $nowMinutes = ($nowWib->hour * 60) + $nowWib->minute;
@@ -441,6 +442,46 @@ class StudentParentPortalController extends Controller
         $afterSchoolCutoff = $endMinutes + 30;                              // Jam pulang + 30 menit toleransi
         $isAfterSchoolHours = $nowMinutes >= $afterSchoolCutoff;
         $isBeforeSchoolHours = $nowMinutes < $beforeSchoolCutoff;
+
+        // 0. Prioritas Utama Real-Time Santri Boarding: Jika saat ini sedang izin keluar / berobat dan belum kembali ke asrama
+        if ($isBoarding && $activeOutPermit) {
+            $pType = strtolower((string) ($activeOutPermit->permit_type ?? ''));
+            $pPresence = strtolower((string) ($activeOutPermit->presence_status ?? ''));
+            if ($pType === 'sakit_berobat' || $pPresence === 'berobat') {
+                return [
+                    'status' => 'berobat',
+                    'status_label' => 'Sedang Berobat',
+                    'label' => 'Sedang Berobat',
+                    'color' => '#D97706',
+                    'time' => null,
+                    'is_holiday' => false,
+                    'phase' => 'medical_exit',
+                    'context_title' => $activeOutPermit->medical_destination ?: ($activeOutPermit->destination ?: 'Berobat Medis'),
+                ];
+            }
+            if ($pType === 'kegiatan_luar') {
+                return [
+                    'status' => 'kegiatan_luar',
+                    'status_label' => 'Kegiatan Luar',
+                    'label' => 'Kegiatan Luar',
+                    'color' => '#0284C7',
+                    'time' => null,
+                    'is_holiday' => false,
+                    'phase' => 'school_event',
+                    'context_title' => $activeOutPermit->destination ?: 'Kegiatan di Luar Asrama',
+                ];
+            }
+            return [
+                'status' => 'di_luar',
+                'status_label' => 'Di Luar Asrama',
+                'label' => 'Di Luar Asrama',
+                'color' => '#2563EB',
+                'time' => null,
+                'is_holiday' => false,
+                'phase' => 'home_leave',
+                'context_title' => $activeOutPermit->destination ?: 'Izin Keluar Asrama',
+            ];
+        }
 
         $isCalendarHoliday = (bool) ($calendarCtx['is_holiday'] ?? false)
             && (($calendarCtx['source_type'] ?? '') !== 'dormitory_permit');
@@ -875,12 +916,40 @@ class StudentParentPortalController extends Controller
             })
             ->exists();
 
+        $worshipHadirStatuses = ['hadir', 'hadir_berjamaah', 'hadir_sendiri', 'terlambat', 'present', 'h', 'selesai', 'uzur_syarii', 'haid'];
         $hasWorshipHadir = WorshipAttendanceDetail::query()
             ->join('worship_attendance_sessions as s', 's.id', '=', 'worship_attendance_details.session_id')
             ->where('worship_attendance_details.student_id', $student->id)
             ->whereDate('s.session_date', $todayStr)
-            ->whereIn(DB::raw('LOWER(worship_attendance_details.attendance_status)'), ['hadir', 'present', 'h'])
+            ->whereIn(DB::raw('LOWER(worship_attendance_details.attendance_status)'), $worshipHadirStatuses)
             ->exists();
+
+        if (! $hasWorshipHadir && $isBoarding) {
+            $hasBoardingExtra = (Schema::hasTable('munaqasyah_tahfizhs') && \App\Models\MunaqasyahTahfizh::query()
+                ->where('student_id', $student->id)
+                ->whereDate('tanggal_ujian', $todayStr)
+                ->exists())
+                || ClinicLog::query()
+                    ->where('student_id', $student->id)
+                    ->whereDate('created_at', $todayStr)
+                    ->exists();
+            if ($hasBoardingExtra) {
+                $hasWorshipHadir = true;
+            }
+        }
+
+        $activeOutPermit = $isBoarding
+            ? DormitoryPermit::query()
+                ->where('student_id', $student->id)
+                ->whereNull('actual_return_at')
+                ->whereNotIn('status', ['kembali', 'returned', 'ditolak', 'rejected', 'cancelled'])
+                ->where(function ($q) {
+                    $q->where('status', 'keluar')
+                        ->orWhereIn('presence_status', ['di_luar', 'berobat', 'pulang']);
+                })
+                ->latest('created_at')
+                ->first()
+            : null;
 
         $schoolHoliday = PengumumanSekolah::query()
             ->where('status_aktif', true)
@@ -926,7 +995,8 @@ class StudentParentPortalController extends Controller
             $hasWorshipHadir,
             $schoolHoliday,
             $scheduleWindow,
-            $isBoarding
+            $isBoarding,
+            $activeOutPermit
         );
     }
 
@@ -1013,19 +1083,54 @@ class StudentParentPortalController extends Controller
                         ->all()
                     : [];
 
-                // 4d. Batch Presensi Ibadah/Sholat hari ini berstatus hadir
+                // 4d. Batch Presensi Ibadah/Sholat & Aktivitas Boarding hari ini berstatus hadir/aktif
+                $worshipHadirStatuses = ['hadir', 'hadir_berjamaah', 'hadir_sendiri', 'terlambat', 'present', 'h', 'selesai', 'uzur_syarii', 'haid'];
                 $worshipHadirStudentIds = ! empty($childIds)
                     ? WorshipAttendanceDetail::query()
                         ->join('worship_attendance_sessions as s', 's.id', '=', 'worship_attendance_details.session_id')
                         ->whereIn('worship_attendance_details.student_id', $childIds)
                         ->whereDate('s.session_date', $todayStr)
-                        ->whereIn(DB::raw('LOWER(worship_attendance_details.attendance_status)'), ['hadir', 'present', 'h'])
+                        ->whereIn(DB::raw('LOWER(worship_attendance_details.attendance_status)'), $worshipHadirStatuses)
                         ->distinct()
                         ->pluck('worship_attendance_details.student_id')
                         ->map(fn ($id) => (string) $id)
                         ->flip()
                         ->all()
                     : [];
+
+                if (! empty($childIds)) {
+                    $munaqasyahIds = Schema::hasTable('munaqasyah_tahfizhs')
+                        ? \App\Models\MunaqasyahTahfizh::query()
+                            ->whereIn('student_id', $childIds)
+                            ->whereDate('tanggal_ujian', $todayStr)
+                            ->distinct()
+                            ->pluck('student_id')
+                        : collect();
+                    $clinicIds = ClinicLog::query()
+                        ->whereIn('student_id', $childIds)
+                        ->whereDate('created_at', $todayStr)
+                        ->distinct()
+                        ->pluck('student_id');
+                    foreach ($munaqasyahIds->merge($clinicIds) as $sid) {
+                        $worshipHadirStudentIds[(string) $sid] = true;
+                    }
+                }
+
+                // 4e. Batch Izin Asrama Aktif (Sedang Keluar / Berobat dan belum kembali)
+                $activeOutPermits = ! empty($childIds)
+                    ? DormitoryPermit::query()
+                        ->whereIn('student_id', $childIds)
+                        ->whereNull('actual_return_at')
+                        ->whereNotIn('status', ['kembali', 'returned', 'ditolak', 'rejected', 'cancelled'])
+                        ->where(function ($q) {
+                            $q->where('status', 'keluar')
+                                ->orWhereIn('presence_status', ['di_luar', 'berobat', 'pulang']);
+                        })
+                        ->latest('created_at')
+                        ->get()
+                        ->unique('student_id')
+                        ->keyBy('student_id')
+                    : collect();
 
                 // 5. Batch pending penugasan
                 $classIds = $students->map(fn ($c) => array_values(array_unique(array_filter([$c->kelas_id, $c->class_id]))))->flatten()->unique()->filter()->values();
@@ -1097,6 +1202,7 @@ class StudentParentPortalController extends Controller
                     $tahfizhLogs,
                     $schoolMutabaahStudentIds,
                     $worshipHadirStudentIds,
+                    $activeOutPermits,
                     $activeAssignments,
                     $submittedGrouped,
                     $unreadNotifs,
@@ -1158,7 +1264,8 @@ class StudentParentPortalController extends Controller
                         isset($worshipHadirStudentIds[$cidStr]),
                         $schoolHoliday,
                         $scheduleWindow,
-                        $isBoarding
+                        $isBoarding,
+                        $isBoarding ? $activeOutPermits->get($c->id) : null
                     );
 
                     $c->program_type = $isBoarding ? 'boarding' : 'fullday';
@@ -3748,9 +3855,80 @@ class StudentParentPortalController extends Controller
             ];
         }
 
+        // Tarik riwayat Ujian Tasmi' (TahfizhExam) & Ujian Munaqasyah (MunaqasyahTahfizh) milik santri
+        $tahfizhExams = [];
+        try {
+            $examTypeLabels = [
+                'tasmi_1_juz' => "Tasmi' 1 Juz",
+                'tasmi_5_juz' => "Tasmi' 5 Juz",
+                'tasmi_10_juz' => "Tasmi' 10 Juz",
+                'tasmi_30_juz' => "Tasmi' 30 Juz",
+                'ujian_tajwid' => 'Ujian Tajwid',
+            ];
+            $tasmiRows = TahfizhExam::query()
+                ->with(['examiner'])
+                ->where('student_id', $student->id)
+                ->orderByDesc('exam_date')
+                ->orderByDesc('created_at')
+                ->limit(50)
+                ->get();
+
+            foreach ($tasmiRows as $ex) {
+                $scoreVal = $ex->final_score !== null ? (float) $ex->final_score : null;
+                $pred = $scoreVal === null
+                    ? null
+                    : ($scoreVal >= 90 ? 'Mumtaz' : ($scoreVal >= 80 ? 'Jayyid Jiddan' : ($scoreVal >= 70 ? 'Jayyid' : 'Perlu Bimbingan')));
+                $tahfizhExams[] = [
+                    'id' => (string) $ex->id,
+                    'source' => 'tasmi',
+                    'exam_type' => $ex->exam_type,
+                    'exam_label' => $examTypeLabels[$ex->exam_type] ?? ucfirst(str_replace('_', ' ', (string) ($ex->exam_type ?: "Ujian Tasmi'"))),
+                    'juz_number' => $ex->juz_number,
+                    'final_score' => $scoreVal,
+                    'tajwid_grade' => $ex->tajwid_grade,
+                    'makhraj_grade' => $ex->makhraj_grade,
+                    'predicate' => $pred,
+                    'exam_date' => $ex->exam_date ? Carbon::parse($ex->exam_date)->toDateString() : ($ex->created_at ? Carbon::parse($ex->created_at)->toDateString() : null),
+                    'examiner_name' => $ex->examiner?->full_name ?? $ex->examiner?->name ?? "Musyrif / Penguji Tasmi'",
+                    'notes' => $ex->notes,
+                ];
+            }
+
+            if (Schema::hasTable('munaqasyah_tahfizhs')) {
+                $munaqasyahRows = \App\Models\MunaqasyahTahfizh::query()
+                    ->where('student_id', $student->id)
+                    ->orderByDesc('tanggal_ujian')
+                    ->orderByDesc('created_at')
+                    ->limit(50)
+                    ->get();
+
+                foreach ($munaqasyahRows as $mq) {
+                    $tahfizhExams[] = [
+                        'id' => 'mq-' . $mq->id,
+                        'source' => 'munaqasyah',
+                        'exam_type' => 'munaqasyah',
+                        'exam_label' => 'Munaqasyah Tahfizh',
+                        'juz_number' => $mq->juz_diuji ?? null,
+                        'final_score' => $mq->nilai_akhir !== null ? (float) $mq->nilai_akhir : null,
+                        'tajwid_grade' => $mq->nilai_tajwid ?? null,
+                        'makhraj_grade' => $mq->nilai_kelancaran ?? null,
+                        'predicate' => $mq->predikat ?? null,
+                        'exam_date' => $mq->tanggal_ujian ? Carbon::parse($mq->tanggal_ujian)->toDateString() : ($mq->created_at ? Carbon::parse($mq->created_at)->toDateString() : null),
+                        'examiner_name' => 'Penguji Munaqasyah',
+                        'notes' => $mq->catatan ?? null,
+                    ];
+                }
+            }
+
+            usort($tahfizhExams, fn ($a, $b) => strcmp((string) ($b['exam_date'] ?? ''), (string) ($a['exam_date'] ?? '')));
+        } catch (\Throwable) {
+            $tahfizhExams = [];
+        }
+
         return response()->json([
             'success' => true,
             'data' => $paginator,
+            'exams' => $tahfizhExams,
             'kpi' => [
                 'total_ayat' => $totalAyat,
                 'total_juz' => DB::table('tahfizh_ayah_achievements')->where('student_id', $student->id)->where('status', 'validated')->whereNotNull('juz_number')->distinct('juz_number')->count('juz_number'),
@@ -6582,14 +6760,47 @@ class StudentParentPortalController extends Controller
         }
 
         $validated = $request->validate([
+            'action' => 'nullable|string|in:approve,reject',
             'notes_teacher' => 'nullable|string|max:500',
             'nilai' => 'nullable|string|in:Mumtaz,Lancar,Mutqin,Jayyid Jiddan,Jayyid,Perlu Latihan',
         ]);
 
+        $action = $validated['action'] ?? 'approve';
         $teacherName = $user ? ($user->nama_lengkap ?? $user->name ?? $user->full_name ?? null) : null;
         $nilai = $validated['nilai'] ?? null;
 
         $meta = is_array($log->metadata) ? $log->metadata : [];
+
+        if ($action === 'reject') {
+            $meta['rejected_at'] = now()->toIso8601String();
+            $meta['rejected_by'] = $teacherName;
+            $log->update([
+                'murajaah_status' => 'pending_home',
+                'notes_teacher' => $validated['notes_teacher'] ?? $log->notes_teacher,
+                'metadata' => $meta,
+            ]);
+
+            try {
+                $student = Student::find($log->student_id);
+                $surahName = $log->murajaah_required_surah_name ?: ($log->hafalan_surah_name ?: 'Al-Qur\'an');
+                app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                    studentId: (string) $log->student_id,
+                    title: 'Murajaah Perlu Diulang Kembali',
+                    body: "Ustadz/Guru meminta Ananda " . ($student?->full_name ?? 'Santri') . " mengulang kembali Murajaah Surah {$surahName} bersama Orang Tua.",
+                    channel: 'tahfizh',
+                    metadata: ['type' => 'tahfizh', 'log_id' => (string) $log->id],
+                    includeStudent: true
+                );
+            } catch (\Throwable) {}
+
+            return response()->json([
+                'success' => true,
+                'status' => 'success',
+                'message' => 'Murajaah dikembalikan ke Orang Tua untuk diulang kembali.',
+                'data' => $log,
+            ]);
+        }
+
         $meta['approved_at'] = now()->toIso8601String();
         $meta['approved_by'] = $teacherName;
         if ($nilai !== null) {
@@ -6610,12 +6821,24 @@ class StudentParentPortalController extends Controller
             ->whereIn('murajaah_status', ['pending_home', 'submitted_by_parent'])
             ->update(['murajaah_status' => 'approved']);
 
-        // Sinkronisasi capaian ayat siswa
+        // Sinkronisasi capaian ayat siswa & kirim notifikasi konfirmasi ke Orang Tua
         $student = Student::find($log->student_id);
         if ($student) {
             try {
                 app(\App\Services\TahfizhAchievementService::class)->synchronize($student);
             } catch (\Throwable $e) {}
+
+            try {
+                $surahName = $log->murajaah_required_surah_name ?: ($log->hafalan_surah_name ?: 'Al-Qur\'an');
+                app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                    studentId: (string) $student->id,
+                    title: 'Murajaah Dikonfirmasi Pembimbing',
+                    body: "Murajaah Ananda {$student->full_name} (Surah {$surahName}) telah dikonfirmasi oleh {$teacherName}. Ananda sudah dapat melanjutkan hafalan baru.",
+                    channel: 'tahfizh',
+                    metadata: ['type' => 'tahfizh', 'log_id' => (string) $log->id],
+                    includeStudent: true
+                );
+            } catch (\Throwable) {}
         }
 
         return response()->json([
@@ -7538,6 +7761,52 @@ class StudentParentPortalController extends Controller
                     'icon_color' => '#F59E0B',
                     'screen' => 'Tugas',
                 ];
+            }
+        } catch (\Throwable $e) {}
+
+        // 6b. Tugas Baru Diterbitkan Guru Hari Ini (LmsPenugasan)
+        try {
+            if (! empty($studentClasses)) {
+                $todayNewTasks = \App\Models\LmsPenugasan::query()
+                    ->with(['subject', 'teacher', 'employee'])
+                    ->whereIn('kelas_id', $studentClasses)
+                    ->where('is_published', true)
+                    ->whereDate('created_at', $today)
+                    ->latest('created_at')
+                    ->take(3)
+                    ->get();
+
+                foreach ($todayNewTasks as $task) {
+                    $taskCarbon = Carbon::parse($task->created_at)->timezone('Asia/Jakarta');
+                    if ($isViewingTodayDate && $taskCarbon->gt($nowWib)) {
+                        continue;
+                    }
+                    $subjectName = $task->subject?->name ?? $task->subject?->nama ?? null;
+                    $taskTitle = $task->judul_tugas ?? $task->judul ?? 'Tugas Baru';
+                    $deadlineLabel = $task->deadline ? ('Batas: ' . Carbon::parse($task->deadline)->timezone('Asia/Jakarta')->isoFormat('D MMM HH:mm') . ' WIB') : null;
+                    $teacherName = $task->teacher?->full_name ?? $task->employee?->full_name ?? null;
+
+                    $activities[] = [
+                        'id' => 'tugas-baru-' . $task->id,
+                        'raw_time' => $taskCarbon->format('Y-m-d H:i:s'),
+                        'type' => 'tugas',
+                        'title' => 'Tugas baru' . ($subjectName ? ' ' . $subjectName : ''),
+                        'subtitle' => trim($taskTitle . ($deadlineLabel ? ' • ' . $deadlineLabel : '')),
+                        'date_label' => $isViewingTodayDate ? 'Hari ini' : Carbon::parse($today)->isoFormat('D MMM'),
+                        'time_label' => $taskCarbon->format('H:i'),
+                        'is_past' => ! $isViewingTodayDate,
+                        'badge_label' => 'Tugas Baru',
+                        'badge_type' => 'amber',
+                        'has_red_dot' => true,
+                        'icon' => 'clipboard-text-outline',
+                        'icon_bg' => '#FFFBEB',
+                        'icon_color' => '#D97706',
+                        'screen' => 'Tugas',
+                        'screen_label' => 'Buka Tugas LMS',
+                        'verifier_role' => 'Guru Pengampu',
+                        'verifier_name' => $teacherName,
+                    ];
+                }
             }
         } catch (\Throwable $e) {}
 

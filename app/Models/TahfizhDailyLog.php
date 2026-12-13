@@ -29,6 +29,12 @@ class TahfizhDailyLog extends Model
         'hafalan_baris',
         'murajaah_text',
         'murajaah_lembar',
+        'murajaah_required',
+        'murajaah_status',
+        'murajaah_required_surah_number',
+        'murajaah_required_surah_name',
+        'murajaah_required_ayah_start',
+        'murajaah_required_ayah_end',
         'audio_url',
         'notes_teacher',
         'notes_parent',
@@ -45,6 +51,10 @@ class TahfizhDailyLog extends Model
         'hafalan_ayah_end' => 'integer',
         'hafalan_baris' => 'integer',
         'murajaah_lembar' => 'float',
+        'murajaah_required' => 'boolean',
+        'murajaah_required_surah_number' => 'integer',
+        'murajaah_required_ayah_start' => 'integer',
+        'murajaah_required_ayah_end' => 'integer',
         'metadata' => 'array',
     ];
 

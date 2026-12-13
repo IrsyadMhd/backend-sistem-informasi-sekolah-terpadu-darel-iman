@@ -23,3 +23,8 @@ Schedule::command('sipdei:sync-portal-gates')
     ->everyFifteenMinutes()
     ->withoutOverlapping()
     ->when(fn () => (bool) config('services.sipdei.portal_sync_enabled', true));
+
+// Pantau tenggat jam kembali izin asrama (30 menit sebelum & saat melewati batas)
+Schedule::command('dormitory:monitor-permit-deadlines')
+    ->everyFiveMinutes()
+    ->withoutOverlapping();

@@ -90,11 +90,29 @@ class GradeController extends Controller
         $validated['is_passed'] = $finalScore >= $kkm;
 
         $grade = StudentGrade::create($validated);
+        $grade->load(['student', 'subject', 'semester']);
+
+        if ($grade->student_id) {
+            $subjectName = $grade->subject?->name ?? $grade->subject?->nama ?? 'Mata Pelajaran';
+            $scoreText = $grade->final_score !== null ? rtrim(rtrim(number_format((float) $grade->final_score, 2), '0'), '.') : '-';
+            app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                studentId: (string) $grade->student_id,
+                title: 'Nilai Akademik Baru',
+                body: "Nilai {$subjectName} ananda telah tercatat: {$scoreText}" . ($grade->grade_letter ? " ({$grade->grade_letter})" : '') . '.',
+                channel: 'academic_grade',
+                metadata: [
+                    'type' => 'academic_grade_new',
+                    'grade_id' => (string) $grade->id,
+                    'subject_id' => (string) $grade->subject_id,
+                ],
+                includeStudent: true
+            );
+        }
 
         return response()->json([
             'status' => 'success',
             'message' => 'Nilai siswa berhasil disimpan.',
-            'data' => $grade->load(['student', 'subject', 'semester']),
+            'data' => $grade,
         ], 201);
     }
 
