@@ -3855,9 +3855,80 @@ class StudentParentPortalController extends Controller
             ];
         }
 
+        // Tarik riwayat Ujian Tasmi' (TahfizhExam) & Ujian Munaqasyah (MunaqasyahTahfizh) milik santri
+        $tahfizhExams = [];
+        try {
+            $examTypeLabels = [
+                'tasmi_1_juz' => "Tasmi' 1 Juz",
+                'tasmi_5_juz' => "Tasmi' 5 Juz",
+                'tasmi_10_juz' => "Tasmi' 10 Juz",
+                'tasmi_30_juz' => "Tasmi' 30 Juz",
+                'ujian_tajwid' => 'Ujian Tajwid',
+            ];
+            $tasmiRows = TahfizhExam::query()
+                ->with(['examiner'])
+                ->where('student_id', $student->id)
+                ->orderByDesc('exam_date')
+                ->orderByDesc('created_at')
+                ->limit(50)
+                ->get();
+
+            foreach ($tasmiRows as $ex) {
+                $scoreVal = $ex->final_score !== null ? (float) $ex->final_score : null;
+                $pred = $scoreVal === null
+                    ? null
+                    : ($scoreVal >= 90 ? 'Mumtaz' : ($scoreVal >= 80 ? 'Jayyid Jiddan' : ($scoreVal >= 70 ? 'Jayyid' : 'Perlu Bimbingan')));
+                $tahfizhExams[] = [
+                    'id' => (string) $ex->id,
+                    'source' => 'tasmi',
+                    'exam_type' => $ex->exam_type,
+                    'exam_label' => $examTypeLabels[$ex->exam_type] ?? ucfirst(str_replace('_', ' ', (string) ($ex->exam_type ?: "Ujian Tasmi'"))),
+                    'juz_number' => $ex->juz_number,
+                    'final_score' => $scoreVal,
+                    'tajwid_grade' => $ex->tajwid_grade,
+                    'makhraj_grade' => $ex->makhraj_grade,
+                    'predicate' => $pred,
+                    'exam_date' => $ex->exam_date ? Carbon::parse($ex->exam_date)->toDateString() : ($ex->created_at ? Carbon::parse($ex->created_at)->toDateString() : null),
+                    'examiner_name' => $ex->examiner?->full_name ?? $ex->examiner?->name ?? "Musyrif / Penguji Tasmi'",
+                    'notes' => $ex->notes,
+                ];
+            }
+
+            if (Schema::hasTable('munaqasyah_tahfizhs')) {
+                $munaqasyahRows = \App\Models\MunaqasyahTahfizh::query()
+                    ->where('student_id', $student->id)
+                    ->orderByDesc('tanggal_ujian')
+                    ->orderByDesc('created_at')
+                    ->limit(50)
+                    ->get();
+
+                foreach ($munaqasyahRows as $mq) {
+                    $tahfizhExams[] = [
+                        'id' => 'mq-' . $mq->id,
+                        'source' => 'munaqasyah',
+                        'exam_type' => 'munaqasyah',
+                        'exam_label' => 'Munaqasyah Tahfizh',
+                        'juz_number' => $mq->juz_diuji ?? null,
+                        'final_score' => $mq->nilai_akhir !== null ? (float) $mq->nilai_akhir : null,
+                        'tajwid_grade' => $mq->nilai_tajwid ?? null,
+                        'makhraj_grade' => $mq->nilai_kelancaran ?? null,
+                        'predicate' => $mq->predikat ?? null,
+                        'exam_date' => $mq->tanggal_ujian ? Carbon::parse($mq->tanggal_ujian)->toDateString() : ($mq->created_at ? Carbon::parse($mq->created_at)->toDateString() : null),
+                        'examiner_name' => 'Penguji Munaqasyah',
+                        'notes' => $mq->catatan ?? null,
+                    ];
+                }
+            }
+
+            usort($tahfizhExams, fn ($a, $b) => strcmp((string) ($b['exam_date'] ?? ''), (string) ($a['exam_date'] ?? '')));
+        } catch (\Throwable) {
+            $tahfizhExams = [];
+        }
+
         return response()->json([
             'success' => true,
             'data' => $paginator,
+            'exams' => $tahfizhExams,
             'kpi' => [
                 'total_ayat' => $totalAyat,
                 'total_juz' => DB::table('tahfizh_ayah_achievements')->where('student_id', $student->id)->where('status', 'validated')->whereNotNull('juz_number')->distinct('juz_number')->count('juz_number'),
