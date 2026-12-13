@@ -7967,7 +7967,9 @@ class StudentParentPortalController extends Controller
                         'icon' => 'heart-pulse',
                         'icon_bg' => '#FFF1F2',
                         'icon_color' => '#E11D48',
-                        'screen' => null,
+                        'screen' => 'BoardingServices',
+                        'screen_label' => 'Layanan Asrama',
+                        'screen_tab' => 'kesehatan',
                         'verifier_role' => 'Musyrif / Petugas UKS',
                         'verifier_name' => $cLog->handledBy?->name ?? null,
                     ];
@@ -8021,7 +8023,9 @@ class StudentParentPortalController extends Controller
                         'icon' => 'cellphone-lock',
                         'icon_bg' => '#E0F2FE',
                         'icon_color' => '#0284C7',
-                        'screen' => null,
+                        'screen' => 'BoardingServices',
+                        'screen_label' => 'Layanan Asrama',
+                        'screen_tab' => 'titipan',
                         'verifier_role' => 'Musyrif Asrama',
                     ];
                 }
@@ -8350,6 +8354,116 @@ class StudentParentPortalController extends Controller
                 'transactions' => $transactions,
                 'warning_letters' => $warningLetters,
             ],
+        ]);
+    }
+
+    /**
+     * Riwayat Log Kesehatan & Klinik Asrama santri untuk Portal Orang Tua / Siswa.
+     */
+    public function clinicLogs(Request $request): JsonResponse
+    {
+        $student = $this->getStudentContext($request);
+        if (! $student) {
+            return response()->json(['success' => false, 'message' => 'Data siswa tidak ditemukan.'], 404);
+        }
+
+        if (! Schema::hasTable('dormitory_clinic_logs')) {
+            return response()->json(['success' => true, 'data' => []]);
+        }
+
+        $logs = DormitoryClinicLog::query()
+            ->with(['handledBy:id,name'])
+            ->where('student_id', $student->id)
+            ->orderByDesc('recorded_at')
+            ->orderByDesc('created_at')
+            ->limit(100)
+            ->get()
+            ->map(function ($log) {
+                $rawStatus = strtolower((string) ($log->status ?? 'dirawat_uks'));
+                $statusLabel = match ($rawStatus) {
+                    'sembuh' => 'Sudah Sembuh',
+                    'dirujuk_rs' => 'Dirujuk ke RS',
+                    'dipulangkan' => 'Dipulangkan',
+                    default => 'Dirawat di UKS',
+                };
+
+                return [
+                    'id' => (string) $log->id,
+                    'student_id' => (string) $log->student_id,
+                    'symptoms' => $log->symptoms,
+                    'diagnosis' => $log->diagnosis ?? null,
+                    'medication' => $log->medication,
+                    'notes' => $log->notes ?? null,
+                    'status' => $rawStatus,
+                    'status_label' => $statusLabel,
+                    'recorded_at' => $log->recorded_at
+                        ? Carbon::parse($log->recorded_at)->timezone('Asia/Jakarta')->toIso8601String()
+                        : ($log->created_at ? Carbon::parse($log->created_at)->timezone('Asia/Jakarta')->toIso8601String() : null),
+                    'handled_by' => $log->handledBy?->name ?? null,
+                ];
+            })
+            ->values();
+
+        return response()->json([
+            'success' => true,
+            'data' => $logs,
+        ]);
+    }
+
+    /**
+     * Riwayat Penitipan Barang Asrama santri untuk Portal Orang Tua / Siswa.
+     */
+    public function deposits(Request $request): JsonResponse
+    {
+        $student = $this->getStudentContext($request);
+        if (! $student) {
+            return response()->json(['success' => false, 'message' => 'Data siswa tidak ditemukan.'], 404);
+        }
+
+        if (! Schema::hasTable('dormitory_deposits')) {
+            return response()->json(['success' => true, 'data' => []]);
+        }
+
+        $depositTypeMap = [
+            'smartphone' => 'Smartphone / HP',
+            'laptop' => 'Laptop / Notebook',
+            'tablet' => 'Tablet / iPad',
+            'elektronik_lain' => 'Barang Lainnya',
+        ];
+
+        $deposits = DormitoryDeposit::query()
+            ->where('student_id', $student->id)
+            ->orderByDesc('deposited_at')
+            ->orderByDesc('created_at')
+            ->limit(100)
+            ->get()
+            ->map(function ($dep) use ($depositTypeMap) {
+                $isRetrieved = strtolower((string) $dep->status) === 'retrieved';
+                $typeLabel = $depositTypeMap[$dep->item_type] ?? ucwords(str_replace('_', ' ', (string) $dep->item_type));
+
+                return [
+                    'id' => (string) $dep->id,
+                    'student_id' => (string) $dep->student_id,
+                    'item_name' => $dep->item_name ?: $typeLabel,
+                    'item_type' => $dep->item_type,
+                    'item_type_label' => $typeLabel,
+                    'serial_number' => $dep->serial_number,
+                    'notes' => $dep->notes ?? null,
+                    'status' => $isRetrieved ? 'retrieved' : 'deposited',
+                    'status_label' => $isRetrieved ? 'Sudah Diambil' : 'Sedang Dititipkan',
+                    'deposited_at' => $dep->deposited_at
+                        ? Carbon::parse($dep->deposited_at)->timezone('Asia/Jakarta')->toIso8601String()
+                        : ($dep->created_at ? Carbon::parse($dep->created_at)->timezone('Asia/Jakarta')->toIso8601String() : null),
+                    'retrieved_at' => $dep->retrieved_at
+                        ? Carbon::parse($dep->retrieved_at)->timezone('Asia/Jakarta')->toIso8601String()
+                        : null,
+                ];
+            })
+            ->values();
+
+        return response()->json([
+            'success' => true,
+            'data' => $deposits,
         ]);
     }
 }
