@@ -545,6 +545,24 @@ class DisciplineManagementController extends Controller
             'parent:id,full_name,phone',
         ])->findOrFail($studentId);
 
+        $user = request()->user();
+        if ($user) {
+            $accessScope = app(\App\Services\AccessScopeService::class);
+            if (! $accessScope->hasGlobalScope($user)) {
+                if ($user->hasAnyRole(['Orang Tua', 'Siswa'])) {
+                    $canSee = $accessScope->accessibleStudents($user)->where('id', $student->id)->exists();
+                    abort_unless($canSee, 403, 'Akses ditolak: Siswa berada di luar cakupan akses Anda.');
+                } else {
+                    $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+                    abort_unless(
+                        $student->unit_id && in_array($student->unit_id, $allowedUnitIds, true),
+                        403,
+                        'Akses ditolak: Siswa berada di luar cakupan unit pendidikan Anda.'
+                    );
+                }
+            }
+        }
+
         $activeYear = AcademicYear::where('is_active', true)->first();
 
         // 1. Total Poin Kumulatif

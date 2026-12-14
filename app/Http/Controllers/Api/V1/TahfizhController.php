@@ -564,24 +564,18 @@ class TahfizhController extends Controller
         ]);
 
         $user = $request->user();
+        $allowedUnitIds = null;
         if ($user) {
             $accessScope = app(\App\Services\AccessScopeService::class);
             if (!$accessScope->hasGlobalScope($user)) {
+                $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
                 $userRoleNames = $user->roles->pluck('name')->map(fn ($r) => strtolower($r))->toArray();
                 $isMusyrif = collect($userRoleNames)->contains(fn ($r) => in_array($r, ['musyrif', 'musyrifah', 'pengasuh', 'wali asrama', 'pembimbing asrama']));
 
                 if ($isMusyrif) {
-                    $ponpesUnitIds = \App\Models\EducationUnit::query()
-                        ->where(function ($q) {
-                            $q->where('name', 'like', '%ponpes%')
-                              ->orWhere('name', 'like', '%pesantren%')
-                              ->orWhere('name', 'like', '%mahad%')
-                              ->orWhere('code', 'like', '%PONPES%')
-                              ->orWhere('code', 'like', '%MAHAD%');
-                        })
-                        ->pluck('id');
-                    $query->whereHas('student', function ($q) use ($ponpesUnitIds) {
-                        $q->whereIn('unit_id', $ponpesUnitIds);
+                    $scopedUnits = !empty($allowedUnitIds) ? $allowedUnitIds : ['00000000-0000-0000-0000-000000000000'];
+                    $query->whereHas('student', function ($q) use ($scopedUnits) {
+                        $q->whereIn('unit_id', $scopedUnits);
                     });
                 } else {
                     $accessibleStudentIds = $accessScope->accessibleStudents($user)->pluck('id');
@@ -592,6 +586,9 @@ class TahfizhController extends Controller
 
         if ($request->filled('unit_id')) {
             $unitId = (string) $request->query('unit_id');
+            if ($allowedUnitIds !== null && !in_array($unitId, $allowedUnitIds, true)) {
+                abort(403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
+            }
             $query->where(function ($q) use ($unitId) {
                 $q->whereHas('student', function ($sq) use ($unitId) {
                     $sq->where('unit_id', $unitId);

@@ -41,7 +41,10 @@ class LmsMateriController extends Controller
         if ($this->isTeacher($user)) {
             $filters['guru_id'] = $this->teacherEmployeeId($user);
             $employee = Employee::query()->where('user_id', $user->id)->first();
-            if ($employee && $employee->unit_id && empty($filters['unit_pendidikan_id'])) {
+            if ($employee && $employee->unit_id) {
+                if (! empty($filters['unit_pendidikan_id']) && $filters['unit_pendidikan_id'] !== $employee->unit_id) {
+                    abort(403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
+                }
                 $filters['unit_pendidikan_id'] = $employee->unit_id;
             }
         } elseif (! $this->canAccessAllUnits($user)) {
@@ -49,10 +52,7 @@ class LmsMateriController extends Controller
             if (empty($filters['unit_pendidikan_id'])) {
                 $filters['unit_ids'] = $allowedUnitIds;
             } else {
-                if (! in_array($filters['unit_pendidikan_id'], $allowedUnitIds, true)) {
-                    $filters['unit_ids'] = $allowedUnitIds;
-                    unset($filters['unit_pendidikan_id']);
-                }
+                abort_unless(in_array($filters['unit_pendidikan_id'], $allowedUnitIds, true), 403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
             }
         }
 
@@ -256,10 +256,11 @@ class LmsMateriController extends Controller
         if ($this->isTeacher($user)) {
             $statsFilters['guru_id'] = $this->teacherEmployeeId($user);
             $employee = Employee::query()->where('user_id', $user->id)->first();
-            if ($employee && $employee->unit_id && empty($unitId)) {
+            if ($employee && $employee->unit_id) {
+                if (! empty($unitId) && $unitId !== $employee->unit_id) {
+                    abort(403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
+                }
                 $statsFilters['unit_pendidikan_id'] = $employee->unit_id;
-            } else {
-                $statsFilters['unit_pendidikan_id'] = $unitId;
             }
         } elseif (! $this->canAccessAllUnits($user)) {
             $allowedUnitIds = $this->accessScope->accessibleEducationUnits($user)->pluck('id')->all();
@@ -373,7 +374,7 @@ class LmsMateriController extends Controller
 
     private function isTeacher(User $user): bool
     {
-        if ($this->canAccessAllUnits($user) || $user->hasAnyRole(['Kepala Sekolah', 'kepala_sekolah', 'Waka Kurikulum', 'waka_kurikulum', 'Waka Kesiswaan', 'waka_kesiswaan', 'Wakil Kesiswaan', 'wakil_kesiswaan', 'Tata Usaha', 'tata_usaha'])) {
+        if ($this->canAccessAllUnits($user) || $user->hasAnyRole(['Admin Unit', 'admin_unit', 'Admin Sekolah', 'admin_sekolah', 'Kepala Sekolah', 'kepala_sekolah', 'Waka Kurikulum', 'waka_kurikulum', 'Waka Kesiswaan', 'waka_kesiswaan', 'Wakil Kesiswaan', 'wakil_kesiswaan', 'Tata Usaha', 'tata_usaha'])) {
             return false;
         }
 
@@ -382,6 +383,10 @@ class LmsMateriController extends Controller
             'guru',
             'Guru Mata Pelajaran',
             'guru_mata_pelajaran',
+            'Wali Kelas',
+            'wali_kelas',
+            'Guru Tahfizh',
+            'guru_tahfizh',
         ]);
     }
 
@@ -399,7 +404,12 @@ class LmsMateriController extends Controller
     private function assertCanViewMateri(User $user, $materi): void
     {
         if ($this->isTeacher($user)) {
-            abort_unless($materi->guru_id === $this->teacherEmployeeId($user), 403);
+            $employee = Employee::query()->where('user_id', $user->id)->first();
+            abort_unless($employee && $materi->guru_id === $employee->id, 403);
+            $materiUnitId = $materi->modulAjar?->unit_pendidikan_id ?: $materi->subject?->unit_pendidikan_id;
+            if ($employee->unit_id && $materiUnitId) {
+                abort_unless($materiUnitId === $employee->unit_id, 403, 'Akses ditolak: Materi di luar unit wewenang Anda.');
+            }
         } elseif (! $this->canAccessAllUnits($user)) {
             $allowedUnitIds = $this->accessScope->accessibleEducationUnits($user)->pluck('id')->all();
             $materiUnitId = $materi->modulAjar?->unit_pendidikan_id ?: $materi->subject?->unit_pendidikan_id;

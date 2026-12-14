@@ -51,7 +51,10 @@ class LmsModulAjarController extends Controller
         if ($this->isTeacher($user)) {
             $filters['guru_id'] = $this->teacherEmployeeId($user);
             $employee = Employee::query()->where('user_id', $user->id)->first();
-            if ($employee && $employee->unit_id && empty($filters['unit_pendidikan_id'])) {
+            if ($employee && $employee->unit_id) {
+                if (! empty($filters['unit_pendidikan_id']) && $filters['unit_pendidikan_id'] !== $employee->unit_id) {
+                    abort(403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
+                }
                 $filters['unit_pendidikan_id'] = $employee->unit_id;
             }
         } elseif (! $this->canAccessAllUnits($user)) {
@@ -113,18 +116,26 @@ class LmsModulAjarController extends Controller
         $this->authorizeView($user);
 
         $filters = [];
+        $requestedUnitId = $request->query('unit_pendidikan_id');
         if ($this->isTeacher($user)) {
             $filters['guru_id'] = $this->teacherEmployeeId($user);
             $employee = Employee::query()->where('user_id', $user->id)->first();
             if ($employee && $employee->unit_id) {
+                if (! empty($requestedUnitId) && $requestedUnitId !== $employee->unit_id) {
+                    abort(403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
+                }
                 $filters['unit_pendidikan_id'] = $employee->unit_id;
             }
         } elseif (! $this->canAccessAllUnits($user)) {
-            $filters['unit_ids'] = $this->accessScope->accessibleEducationUnits($user)->pluck('id')->all();
-        }
-
-        if ($request->filled('unit_pendidikan_id')) {
-            $filters['unit_pendidikan_id'] = $request->query('unit_pendidikan_id');
+            $allowedUnitIds = $this->accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+            if (! empty($requestedUnitId)) {
+                abort_unless(in_array($requestedUnitId, $allowedUnitIds, true), 403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
+                $filters['unit_pendidikan_id'] = $requestedUnitId;
+            } else {
+                $filters['unit_ids'] = $allowedUnitIds;
+            }
+        } elseif (! empty($requestedUnitId)) {
+            $filters['unit_pendidikan_id'] = $requestedUnitId;
         }
 
         return response()->json([
@@ -753,7 +764,7 @@ class LmsModulAjarController extends Controller
 
     private function isTeacher(User $user): bool
     {
-        if ($this->canAccessAllUnits($user) || $user->hasAnyRole(['Kepala Sekolah', 'kepala_sekolah', 'Waka Kurikulum', 'waka_kurikulum', 'Waka Kesiswaan', 'waka_kesiswaan', 'Wakil Kesiswaan', 'wakil_kesiswaan', 'Tata Usaha', 'tata_usaha'])) {
+        if ($this->canAccessAllUnits($user) || $user->hasAnyRole(['Admin Unit', 'admin_unit', 'Admin Sekolah', 'admin_sekolah', 'Kepala Sekolah', 'kepala_sekolah', 'Waka Kurikulum', 'waka_kurikulum', 'Waka Kesiswaan', 'waka_kesiswaan', 'Wakil Kesiswaan', 'wakil_kesiswaan', 'Tata Usaha', 'tata_usaha'])) {
             return false;
         }
 
@@ -762,6 +773,10 @@ class LmsModulAjarController extends Controller
             'guru',
             'Guru Mata Pelajaran',
             'guru_mata_pelajaran',
+            'Wali Kelas',
+            'wali_kelas',
+            'Guru Tahfizh',
+            'guru_tahfizh',
         ]);
     }
 
@@ -779,7 +794,11 @@ class LmsModulAjarController extends Controller
     private function assertCanViewModule(User $user, $modul): void
     {
         if ($this->isTeacher($user)) {
-            abort_unless($modul->guru_id === $this->teacherEmployeeId($user), 403);
+            $employee = Employee::query()->where('user_id', $user->id)->first();
+            abort_unless($employee && $modul->guru_id === $employee->id, 403);
+            if ($employee->unit_id && $modul->unit_pendidikan_id) {
+                abort_unless($modul->unit_pendidikan_id === $employee->unit_id, 403, 'Akses ditolak: Modul Ajar berada di luar cakupan unit Anda.');
+            }
         } elseif (! $this->canAccessAllUnits($user)) {
             $allowedUnitIds = $this->accessScope->accessibleEducationUnits($user)->pluck('id')->all();
             if ($modul->unit_pendidikan_id) {

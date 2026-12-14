@@ -33,12 +33,23 @@ class LmsPresensiController extends Controller
             'subject_id',
         ]);
         $user = $request->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
         if ($user->hasRole('Siswa')) {
-            $filters['siswa_id'] = $this->access->student($user)?->id ?? '__none__';
-        } elseif ($user->hasRole('Wali Kelas') && ! $user->hasRole('Super Admin')) {
-            $filters['class_ids'] = $this->access->homeroomClasses($user)->pluck('id')->all();
-        } elseif ($user->hasRole('Guru') && ! $user->hasRole('Super Admin')) {
-            $filters['employee_id'] = $this->access->employee($user)?->id ?? '__none__';
+            $filters['siswa_id'] = $this->access->student($user)?->id ?? '00000000-0000-0000-0000-000000000000';
+        } elseif (! $accessScope->hasGlobalScope($user)) {
+            if ($user->hasAnyRole(['Admin Unit', 'admin_unit', 'Admin Sekolah', 'admin_sekolah', 'Kepala Sekolah', 'kepala_sekolah', 'Waka Kurikulum', 'waka_kurikulum', 'Waka Kesiswaan', 'waka_kesiswaan', 'Tata Usaha', 'tata_usaha'])) {
+                $allowedClassIds = $accessScope->accessibleRombels($user)->pluck('id')->all();
+                $filters['class_ids'] = ! empty($allowedClassIds) ? $allowedClassIds : ['00000000-0000-0000-0000-000000000000'];
+            } else {
+                $homeroomClassIds = $user->hasRole('Wali Kelas')
+                    ? $this->access->homeroomClasses($user)->pluck('id')->all()
+                    : [];
+                if (! empty($homeroomClassIds)) {
+                    $filters['class_ids'] = $homeroomClassIds;
+                } else {
+                    $filters['employee_id'] = $this->access->employee($user)?->id ?? '00000000-0000-0000-0000-000000000000';
+                }
+            }
         }
         $perPage = (int) $request->get('per_page', 15);
         $orderBy = $request->get('order_by', 'tanggal');
@@ -169,18 +180,27 @@ class LmsPresensiController extends Controller
         $user = $request->user();
         abort_unless($user->hasAnyRole(['Guru', 'Super Admin', 'Wali Kelas', 'Waka Kurikulum', 'Kepala Sekolah', 'Ketua Yayasan']) || $user->hasAnyPermission(['lesson_attendance.view', 'lesson_attendance.create']), 403);
         $filters = $request->only(['jadwal_pelajaran_id', 'tanggal']);
+        $accessScope = app(\App\Services\AccessScopeService::class);
         if ($user->hasRole('Siswa')) {
-            $filters['siswa_id'] = $this->access->student($user)?->id ?? '__none__';
-        } elseif ($user->hasRole('Wali Kelas') && ! $user->hasRole('Super Admin')) {
-            $filters['class_ids'] = $this->access->homeroomClasses($user)->pluck('id')->all();
-        } elseif ($user->hasRole('Guru') && ! $user->hasRole('Super Admin')) {
-            if (! empty($filters['jadwal_pelajaran_id'])) {
-                abort_unless(
-                    $this->access->teacherSchedules($user)->whereKey($filters['jadwal_pelajaran_id'])->exists(),
-                    403
-                );
+            $filters['siswa_id'] = $this->access->student($user)?->id ?? '00000000-0000-0000-0000-000000000000';
+        } elseif (! $accessScope->hasGlobalScope($user)) {
+            if ($user->hasAnyRole(['Admin Unit', 'admin_unit', 'Admin Sekolah', 'admin_sekolah', 'Kepala Sekolah', 'kepala_sekolah', 'Waka Kurikulum', 'waka_kurikulum', 'Waka Kesiswaan', 'waka_kesiswaan', 'Tata Usaha', 'tata_usaha'])) {
+                $allowedClassIds = $accessScope->accessibleRombels($user)->pluck('id')->all();
+                $filters['class_ids'] = ! empty($allowedClassIds) ? $allowedClassIds : ['00000000-0000-0000-0000-000000000000'];
             } else {
-                $filters['employee_id'] = $this->access->employee($user)?->id ?? '__none__';
+                $homeroomClassIds = $user->hasRole('Wali Kelas')
+                    ? $this->access->homeroomClasses($user)->pluck('id')->all()
+                    : [];
+                if (! empty($homeroomClassIds)) {
+                    $filters['class_ids'] = $homeroomClassIds;
+                } elseif (! empty($filters['jadwal_pelajaran_id'])) {
+                    abort_unless(
+                        $this->access->teacherSchedules($user)->whereKey($filters['jadwal_pelajaran_id'])->exists(),
+                        403
+                    );
+                } else {
+                    $filters['employee_id'] = $this->access->employee($user)?->id ?? '00000000-0000-0000-0000-000000000000';
+                }
             }
         }
         $stats = $this->service->dapatkanStatistik($filters);
