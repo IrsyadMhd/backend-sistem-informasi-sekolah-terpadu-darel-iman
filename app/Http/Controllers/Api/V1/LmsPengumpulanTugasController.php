@@ -67,6 +67,29 @@ class LmsPengumpulanTugasController extends Controller
             ], 404);
         }
 
+        // Kirim notifikasi ke Orang Tua & Siswa jika tugas dinilai atau diberi umpan balik
+        $validated = $request->validated();
+        if (array_key_exists('nilai', $validated) && $validated['nilai'] !== null && ! empty($pengumpulan->siswa_id)) {
+            try {
+                $pengumpulan->loadMissing(['penugasan', 'siswa']);
+                $judulTugas = $pengumpulan->penugasan?->judul ?? 'Tugas LMS';
+                $studentName = $pengumpulan->siswa?->full_name ?? $pengumpulan->siswa?->nama_lengkap ?? 'Ananda';
+                app(\App\Services\ParentStudentNotificationService::class)->notifyForStudent(
+                    studentId: (string) $pengumpulan->siswa_id,
+                    title: 'Tugas Dinilai Guru',
+                    body: "Tugas \"{$judulTugas}\" milik {$studentName} telah dinilai dengan skor {$pengumpulan->nilai}.",
+                    channel: 'assignment',
+                    metadata: [
+                        'type' => 'assignment_graded',
+                        'submission_id' => (string) $pengumpulan->id,
+                        'assignment_id' => (string) ($pengumpulan->penugasan_id ?? ''),
+                        'score' => $pengumpulan->nilai,
+                    ],
+                    includeStudent: true
+                );
+            } catch (\Throwable) {}
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Pengumpulan tugas berhasil diperbarui.',

@@ -277,8 +277,15 @@ class AccessScopeService
      */
     public function canManageUnitAccess(User $user): bool
     {
-        return $this->canManageGlobalAccess($user)
-            || $this->hasAnyPermission($user, ['employee.role_access.manage']);
+        if ($this->canManageGlobalAccess($user)) {
+            return true;
+        }
+
+        $policy = \App\Support\RolePolicyDefaults::resolveUserPolicy($user);
+
+        return $this->hasAnyPermission($user, ['employee.role_access.manage'])
+            && (int) ($policy['role_level'] ?? 99) <= 3
+            && ($policy['scope_type'] ?? '') === 'education_unit';
     }
 
     /**
@@ -291,6 +298,17 @@ class AccessScopeService
     }
 
     /**
+     * Apakah user memiliki role Admin Unit (akses penuh khusus cakupan unit sendiri)?
+     */
+    public function isUnitAdmin(User $user): bool
+    {
+        $policy = \App\Support\RolePolicyDefaults::resolveUserPolicy($user);
+
+        return ($policy['portal_group'] ?? '') === 'admin_unit'
+            || $this->hasAnyRole($user, ['Admin Unit', 'admin_unit', 'admin-unit']);
+    }
+
+    /**
      * Apakah user memiliki role/kapabilitas supervisor/pimpinan atau operator unit?
      */
     public function isSupervisor(User $user): bool
@@ -298,7 +316,7 @@ class AccessScopeService
         $policy = \App\Support\RolePolicyDefaults::resolveUserPolicy($user);
         $isSupervisorPortal = in_array(
             $policy['portal_group'] ?? '',
-            ['super_admin', 'admin', 'foundation', 'education', 'principal', 'waka', 'tu', 'operator'],
+            ['super_admin', 'admin', 'admin_unit', 'foundation', 'education', 'principal', 'waka', 'tu', 'operator'],
             true
         );
 
@@ -392,6 +410,23 @@ class AccessScopeService
             || (bool) $targetRole->can_manage_global_access
             || (int) ($targetRole->level ?? 99) <= 2
         );
+        $targetPolicy = $targetRole ? \App\Support\RolePolicyDefaults::extractFromRole($targetRole) : [];
+        $isOutsideUnitScope = ! in_array($targetPolicy['scope_type'] ?? '', ['education_unit', 'own_assignments'], true)
+            || (bool) ($targetPolicy['can_switch_unit'] ?? false);
+        // Admin Unit diperbolehkan menetapkan role Tata Usaha & Operator di dalam unitnya sendiri,
+        // namun tetap dilarang mendelegasikan role Admin Unit / pengelola akses unit lainnya.
+        $isReservedUnitOperationsRole = ! $this->isUnitAdmin($user)
+            && in_array($targetPolicy['portal_group'] ?? '', ['operator', 'tu'], true);
+        $isUnitAccessManagerRole = ($targetPolicy['portal_group'] ?? '') === 'admin_unit'
+            || ($targetRole && $targetRole->permissions()
+                ->where('name', 'employee.role_access.manage')
+                ->exists());
+
+        abort_if(
+            $isOutsideUnitScope || $isReservedUnitOperationsRole || $isUnitAccessManagerRole,
+            403,
+            'Pengelola unit hanya dapat menetapkan role dalam cakupan unit; Operator, Tata Usaha, dan pengelola akses unit lainnya dikecualikan.'
+        );
 
         abort_if(
             $isGlobalDbRole || $this->hasAnyRoleName($roleName, self::GLOBAL_ROLE_NAMES),
@@ -399,14 +434,18 @@ class AccessScopeService
             'Pengelola unit tidak dapat menetapkan role global.'
         );
 
-        $globalPermission = collect($permissions)->first(
-            fn ($permission) => in_array((string) $permission, self::GLOBAL_ACCESS_PERMISSIONS, true)
+        $requestedPermissions = collect($permissions)->map(fn ($permission) => (string) $permission);
+        $globalPermission = $requestedPermissions->first(
+            fn ($permission) => in_array($permission, self::GLOBAL_ACCESS_PERMISSIONS, true)
+        );
+        $unitAccessManagerPermission = $requestedPermissions->first(
+            fn ($permission) => $permission === 'employee.role_access.manage'
         );
 
         abort_if(
-            $globalPermission !== null,
+            $globalPermission !== null || $unitAccessManagerPermission !== null,
             403,
-            'Pengelola unit tidak dapat menetapkan permission global.'
+            'Pengelola unit tidak dapat menetapkan izin akses global atau mendelegasikan pengelolaan akses unit.'
         );
     }
 

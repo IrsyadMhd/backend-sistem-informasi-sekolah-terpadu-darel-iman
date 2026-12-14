@@ -28,6 +28,7 @@ final class RolePolicyDefaults
     public const VALID_PORTAL_GROUPS = [
         'super_admin',
         'admin',
+        'admin_unit',
         'foundation',
         'education',
         'principal',
@@ -100,6 +101,18 @@ final class RolePolicyDefaults
                 'can_manage_global_access' => true,
                 'is_system_protected' => true,
                 'description' => 'Admin operasional sistem untuk manajemen data global & konfigurasi.',
+            ],
+            'adminunit' => [
+                'level' => 3,
+                'scope_type' => 'education_unit',
+                'portal_group' => 'admin_unit',
+                'default_route' => '/dashboard/kepala-sekolah',
+                'is_read_only' => false,
+                'can_switch_unit' => false,
+                'is_above_tu' => true,
+                'can_manage_global_access' => false,
+                'is_system_protected' => false,
+                'description' => 'Admin Unit Pendidikan — akses penuh operasional, akademik, keuangan, & hak akses khusus dalam cakupan unit pendidikannya sendiri.',
             ],
             'yayasan' => [
                 'level' => 2,
