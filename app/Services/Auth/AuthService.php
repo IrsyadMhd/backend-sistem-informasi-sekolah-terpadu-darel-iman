@@ -35,7 +35,7 @@ class AuthService
             );
         }
 
-        if (! $user->hasAnyRole(['Super Admin', 'Admin', 'Superadmin', 'super_admin'])) {
+        if (! $user->hasAnyRole(['Super Admin', 'Admin', 'Superadmin', 'super_admin', 'Admin Unit', 'admin_unit', 'admin-unit'])) {
             $this->fail(
                 AuthLoginException::ROLE_NOT_ASSIGNED,
                 'Kredensial atau password tidak valid.',
@@ -527,7 +527,7 @@ class AuthService
     private function hasStaffRole(User $user): bool
     {
         return $user->hasAnyRole([
-            'Admin', 'Super Admin', 'Superadmin', 'super_admin',
+            'Admin', 'Admin Unit', 'admin_unit', 'admin-unit', 'Super Admin', 'Superadmin', 'super_admin',
             'Ketua Yayasan', 'Pengurus Yayasan', 'Sekretaris Yayasan', 'Bendahara Yayasan',
             'Kepala Bidang Pendidikan', 'Divisi Pendidikan', 'Divisi Kurikulum', 'Divisi Kesiswaan',
             'Divisi Bahasa', 'Divisi Program Khusus', 'Kepala Sekolah', 'Wakil Kepala Sekolah',

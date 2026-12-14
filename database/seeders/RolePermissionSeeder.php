@@ -744,10 +744,9 @@ class RolePermissionSeeder extends Seeder
             $rolePermissionMap[$roleName] = array_values(array_unique(array_merge($rolePermissionMap[$roleName] ?? [], ['worship_assessment.setting.view'])));
         }
 
-        // Pengelola unit hanya dapat mengubah assignment jabatan pada pegawai
-        // di unitnya; hak kelola role & akses (employee.role_access.manage)
-        // hanya diberikan ke pimpinan unit (Kepala Sekolah / Divisi Pendidikan),
-        // BUKAN Tata Usaha / Operator.
+        // Perubahan jabatan operasional tetap dibatasi pada pegawai unit.
+        // Pengelolaan assignment role memakai permission dinamis yang diberikan
+        // melalui editor role Admin Unit, bukan role struktural Kepala Sekolah.
         $unitPositionPermissions = ['employee.position.manage', 'employee.update', 'unit.view'];
         foreach ([
             'Kepala Sekolah', 'kepala_sekolah', 'kepsek',
@@ -757,17 +756,6 @@ class RolePermissionSeeder extends Seeder
             $rolePermissionMap[$roleName] = array_values(array_unique(array_merge(
                 $rolePermissionMap[$roleName] ?? ['dashboard.view'],
                 $unitPositionPermissions,
-            )));
-        }
-
-        $unitRoleAccessManagers = [
-            'Kepala Sekolah', 'kepala_sekolah', 'kepsek',
-            'Divisi Pendidikan', 'divisi_pendidikan', 'Kepala Bidang Pendidikan',
-        ];
-        foreach ($unitRoleAccessManagers as $roleName) {
-            $rolePermissionMap[$roleName] = array_values(array_unique(array_merge(
-                $rolePermissionMap[$roleName] ?? ['dashboard.view'],
-                ['employee.role_access.manage'],
             )));
         }
 
@@ -1072,5 +1060,103 @@ class RolePermissionSeeder extends Seeder
         $superAdminRole->syncPermissions(
             Permission::where('guard_name', 'web')->get()
         );
+
+        // Admin Unit — akses penuh setara Super Admin tetapi terkunci khusus di dalam Unit Pendidikannya sendiri.
+        // Permission global (yayasan, lintas unit, kelola unit baru, system monitor, dan kelola hak akses global) dikecualikan.
+        $adminUnitRole = Role::query()->firstOrCreate(
+            ['name' => 'Admin Unit', 'guard_name' => 'web'],
+            [
+                'level' => 3,
+                'scope_type' => 'education_unit',
+                'portal_group' => 'admin_unit',
+                'default_route' => '/dashboard/kepala-sekolah',
+                'is_read_only' => false,
+                'can_switch_unit' => false,
+                'is_above_tu' => true,
+                'can_manage_global_access' => false,
+                'is_system_protected' => false,
+                'description' => 'Admin Unit Pendidikan — akses penuh operasional, akademik, keuangan, & hak akses khusus dalam cakupan unit pendidikannya sendiri.',
+            ]
+        );
+        $adminUnitRole->update([
+            'level' => 3,
+            'scope_type' => 'education_unit',
+            'portal_group' => 'admin_unit',
+            'default_route' => '/dashboard/kepala-sekolah',
+            'is_read_only' => false,
+            'can_switch_unit' => false,
+            'is_above_tu' => true,
+            'can_manage_global_access' => false,
+            'description' => 'Admin Unit Pendidikan — akses penuh operasional, akademik, keuangan, & hak akses khusus dalam cakupan unit pendidikannya sendiri.',
+        ]);
+
+        $globalOnlyExcludedPermissions = [
+            // Hak akses & sistem global
+            'sistem.hak_akses',
+            'sistem.master_data',
+            'sistem.pengaturan',
+            'sistem.monitor',
+            'system.monitor',
+            'permission.manage',
+            'role.manage',
+            'setting.manage',
+            'audit.view',
+            // Lintas unit & yayasan
+            'unit.view_all',
+            'unit.create',
+            'unit.delete',
+            'student.view_all',
+            'employee.view_all',
+            'report.cross_unit.view',
+            'report.cross_unit.export',
+            'dashboard.super-admin.view',
+            'dashboard.yayasan.view',
+            'dashboard.divisi-pendidikan.view',
+            'dashboard.pemantauan.lihat',
+            'dashboard.pemantauan.kelola',
+            'dashboard.manage',
+            'divisi.monitoring',
+            'divisi.laporan_bulanan',
+            // Portal eksternal (Orang Tua / Siswa / Alumni)
+            'portal.view',
+            'student.portal.view',
+            'student.profile.view',
+            'student.view_own',
+            'student.submission.create',
+            'student.submission.update',
+            'student.mutabaah.create',
+            'student.mutabaah.view',
+            'student.assignment.view',
+            'student.attendance.view',
+            'student.grade.view',
+            'student.material.view',
+            'student.notification.view',
+            'student.tahfizh.view',
+            'attendance.student.view_own',
+            'attendance_permission.view_own',
+            'mutabaah.parent.input_home',
+            'mutabaah.parent.monitor',
+            'mutabaah.parent.sign',
+            'alumni.tracer_study.create',
+            'alumni.update_own',
+        ];
+        $adminUnitPermissions = Permission::where('guard_name', 'web')
+            ->get()
+            ->filter(function (Permission $perm) use ($globalOnlyExcludedPermissions) {
+                $name = (string) $perm->name;
+                if (in_array($name, $globalOnlyExcludedPermissions, true)) {
+                    return false;
+                }
+                if (
+                    str_starts_with($name, 'foundation.')
+                    || str_starts_with($name, 'yayasan.')
+                    || str_starts_with($name, 'parent.')
+                    || str_starts_with($name, 'divisi.')
+                ) {
+                    return false;
+                }
+                return true;
+            });
+        $adminUnitRole->syncPermissions($adminUnitPermissions);
     }
 }

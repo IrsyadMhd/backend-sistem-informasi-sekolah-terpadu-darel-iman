@@ -1019,9 +1019,9 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::get('/tahfizh/weekly-sheet', [TahfizhController::class, 'getWeeklySheet']);
     Route::post('/tahfizh/daily-log', [TahfizhController::class, 'saveDailyLog'])
-        ->middleware('role:Super Admin|super_admin|Admin|admin|Yayasan|Ketua Yayasan|Kepala Sekolah|kepala_sekolah|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Waka Kurikulum|waka_kurikulum|Waka Kesiswaan|waka_kesiswaan|Guru|guru|Guru Tahfizh|guru_tahfizh|Musyrif|musyrif|Musyrifah|musyrifah|Wali Kelas|wali_kelas');
+        ->middleware('role:Super Admin|super_admin|Admin|admin|Admin Unit|admin_unit|Yayasan|Ketua Yayasan|Kepala Sekolah|kepala_sekolah|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Waka Kurikulum|waka_kurikulum|Waka Kesiswaan|waka_kesiswaan|Guru|guru|Guru Tahfizh|guru_tahfizh|Musyrif|musyrif|Musyrifah|musyrifah|Wali Kelas|wali_kelas');
     Route::delete('/tahfizh/daily-log/{id}', [TahfizhController::class, 'deleteDailyLog'])
-        ->middleware('role:Super Admin|super_admin|Admin|admin|Yayasan|Ketua Yayasan|Kepala Sekolah|kepala_sekolah|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Waka Kurikulum|waka_kurikulum|Waka Kesiswaan|waka_kesiswaan|Guru|guru|Guru Tahfizh|guru_tahfizh|Musyrif|musyrif|Musyrifah|musyrifah|Wali Kelas|wali_kelas');
+        ->middleware('role:Super Admin|super_admin|Admin|admin|Admin Unit|admin_unit|Yayasan|Ketua Yayasan|Kepala Sekolah|kepala_sekolah|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Waka Kurikulum|waka_kurikulum|Waka Kesiswaan|waka_kesiswaan|Guru|guru|Guru Tahfizh|guru_tahfizh|Musyrif|musyrif|Musyrifah|musyrifah|Wali Kelas|wali_kelas');
     Route::post('/tahfizh/upload-audio', [TahfizhController::class, 'uploadAudio']);
     Route::get('/tahfizh/student-progress/{studentId}', [TahfizhController::class, 'getStudentProgress']);
     Route::get('/tahfizh/last-hafalan/{studentId}', [TahfizhController::class, 'getLastHafalan']);
@@ -1032,9 +1032,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/tahfizh/top-units', [TahfizhController::class, 'topUnits']);
     Route::get('/tahfizh/monitoring', [TahfizhController::class, 'monitoringOverview']);
     Route::get('/tahfizh/pending-murajaah', [StudentParentPortalController::class, 'pendingMurajaahReviewList'])
-        ->middleware('role:Super Admin|super_admin|Admin|admin|Yayasan|Ketua Yayasan|Kepala Sekolah|kepala_sekolah|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Waka Kurikulum|waka_kurikulum|Waka Kesiswaan|waka_kesiswaan|Guru|guru|Guru Tahfizh|guru_tahfizh|Musyrif|musyrif|Musyrifah|musyrifah|Wali Kelas|wali_kelas');
+        ->middleware('role:Super Admin|super_admin|Admin|admin|Admin Unit|admin_unit|Yayasan|Ketua Yayasan|Kepala Sekolah|kepala_sekolah|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Waka Kurikulum|waka_kurikulum|Waka Kesiswaan|waka_kesiswaan|Guru|guru|Guru Tahfizh|guru_tahfizh|Musyrif|musyrif|Musyrifah|musyrifah|Wali Kelas|wali_kelas');
     Route::post('/tahfizh/approve-murajaah/{id}', [StudentParentPortalController::class, 'approveMurajaahReview'])
-        ->middleware('role:Super Admin|super_admin|Admin|admin|Yayasan|Ketua Yayasan|Kepala Sekolah|kepala_sekolah|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Waka Kurikulum|waka_kurikulum|Waka Kesiswaan|waka_kesiswaan|Guru|guru|Guru Tahfizh|guru_tahfizh|Musyrif|musyrif|Musyrifah|musyrifah|Wali Kelas|wali_kelas');
+        ->middleware('role:Super Admin|super_admin|Admin|admin|Admin Unit|admin_unit|Yayasan|Ketua Yayasan|Kepala Sekolah|kepala_sekolah|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Waka Kurikulum|waka_kurikulum|Waka Kesiswaan|waka_kesiswaan|Guru|guru|Guru Tahfizh|guru_tahfizh|Musyrif|musyrif|Musyrifah|musyrifah|Wali Kelas|wali_kelas');
     Route::post('/tahfizh/reject-murajaah/{id}', [StudentParentPortalController::class, 'rejectMurajaahReview'])
         ->middleware('role:Super Admin|super_admin|Admin|admin|Yayasan|Ketua Yayasan|Kepala Sekolah|kepala_sekolah|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Waka Kurikulum|waka_kurikulum|Waka Kesiswaan|waka_kesiswaan|Guru|guru|Guru Tahfizh|guru_tahfizh|Musyrif|musyrif|Musyrifah|musyrifah|Wali Kelas|wali_kelas');
 
@@ -1332,7 +1332,7 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     // Teacher Portal Routes (/api/teacher/*)
-    Route::prefix('teacher')->middleware('role:Guru|guru|Guru Mata Pelajaran|guru_mata_pelajaran|Guru PAI|Pembimbing|Wali Kelas|walas|wali_kelas|Guru Tahfizh|guru_tahfizh|Musyrif|musyrif|Musyrifah|Musyrif / Musyrifah|Guru BK|guru_bk|Super Admin|super_admin|super-admin|Superadmin|Kepala Sekolah|kepala_sekolah|KepalaSekolah|kepsek|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Yayasan|Ketua Yayasan|ketua_yayasan|sekretaris_yayasan|bendahara_yayasan|pengurus_yayasan|Pengurus Yayasan|Pengurus|Tata Usaha|tata_usaha|TU|tu|staf_tu|Staff TU|Admin TU|Operator|operator')->group(function () {
+    Route::prefix('teacher')->middleware('role:Guru|guru|Guru Mata Pelajaran|guru_mata_pelajaran|Guru PAI|Pembimbing|Wali Kelas|walas|wali_kelas|Guru Tahfizh|guru_tahfizh|Musyrif|musyrif|Musyrifah|Musyrif / Musyrifah|Guru BK|guru_bk|Super Admin|super_admin|super-admin|Superadmin|Admin Unit|admin_unit|Kepala Sekolah|kepala_sekolah|KepalaSekolah|kepsek|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Yayasan|Ketua Yayasan|ketua_yayasan|sekretaris_yayasan|bendahara_yayasan|pengurus_yayasan|Pengurus Yayasan|Pengurus|Tata Usaha|tata_usaha|TU|tu|staf_tu|Staff TU|Admin TU|Operator|operator')->group(function () {
              Route::get('/step04/schedules', [Step04TeacherController::class, 'schedules'])
                  ->middleware('permission:teacher.schedule.view');
              Route::post('/teaching-attendance/scan', [Step04TeacherController::class, 'scan'])
@@ -1583,7 +1583,7 @@ Route::middleware('auth:sanctum')->group(function () {
         });
 
         // Dedicated Musyrif, Tata Usaha Pondok & Boarding Module Routes (/api/v1/musyrif/*)
-        Route::prefix('musyrif')->middleware('role:Musyrif|musyrif|Musyrifah|Musyrif / Musyrifah|Pengasuh|Wali Asrama|Pembimbing|Super Admin|Admin|super_admin|Tata Usaha|TU|tu|tata_usaha|Operator')->group(function () {
+        Route::prefix('musyrif')->middleware('role:Musyrif|musyrif|Musyrifah|Musyrif / Musyrifah|Pengasuh|Wali Asrama|Pembimbing|Super Admin|Admin|Admin Unit|admin_unit|super_admin|Tata Usaha|TU|tu|tata_usaha|Operator')->group(function () {
             // Dashboard Overview & KPI Santri Binaan
             Route::get('/dashboard', [MusyrifModuleController::class, 'dashboard']);
 
