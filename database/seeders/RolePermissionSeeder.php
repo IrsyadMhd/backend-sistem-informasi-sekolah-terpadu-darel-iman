@@ -952,6 +952,68 @@ class RolePermissionSeeder extends Seeder
             $rolePermissionMap[$roleName] = array_values(array_unique(array_merge($rolePermissionMap[$roleName], $generic)));
         }
 
+        // Pastikan seluruh role pendidik, pembimbing, TU/Operator, dan Waka di satuan pendidikan
+        // memiliki akses terukur ke modul Tahfizh, Mutaba'ah, dan Tata Tertib (terisolasi per unit).
+        $schoolCharacterPermissions = [
+            // Tahfizh
+            'tahfizh.input_setoran_harian',
+            'tahfizh.monitoring_target',
+            'tahfizh.rekap_harian',
+            'tahfizh.rekap_mingguan',
+            'tahfizh.rekap_bulanan',
+            'tahfizh.total_hafalan',
+            'report.tahfizh.view',
+            'teacher.tahfizh.view',
+            'teacher.tahfizh.create',
+            'teacher.tahfizh.update',
+            // Mutaba'ah
+            'mutabaah.dashboard.view',
+            'mutabaah.daily.view',
+            'mutabaah.recap.view',
+            'mutabaah.report.view',
+            'mutabaah.parent.monitor',
+            'teacher.mutabaah.view',
+            'teacher.mutabaah.create',
+            'teacher.mutabaah.update',
+            // Tata Tertib
+            'discipline.point.view',
+            'discipline.point.manage',
+        ];
+        $schoolCharacterRoles = [
+            'Waka Kesiswaan', 'Wakil Kesiswaan',
+            'Waka Kurikulum', 'Wakil Kurikulum',
+            'Wakil Kepala Sekolah',
+            'Wakil Humas dan Program Khusus',
+            'Tata Usaha', 'Operator',
+            'Guru BK', 'Pembimbing',
+        ];
+        foreach ($schoolCharacterRoles as $roleName) {
+            $rolePermissionMap[$roleName] = array_values(array_unique(array_merge(
+                $rolePermissionMap[$roleName] ?? ['dashboard.view'],
+                $schoolCharacterPermissions,
+            )));
+        }
+
+        // Lengkapi izin baseline Wakil Humas dan Program Khusus (monitoring unit + komunikasi)
+        $rolePermissionMap['Wakil Humas dan Program Khusus'] = array_values(array_unique(array_merge(
+            $rolePermissionMap['Wakil Humas dan Program Khusus'] ?? ['dashboard.view'],
+            ['dashboard.view', 'portal.view', 'activity.view', 'academic.view', 'report.view'],
+        )));
+
+        // Lengkapi izin Divisi Pendidikan untuk supervisi LMS & Mutaba'ah lintas unit
+        $rolePermissionMap['Divisi Pendidikan'] = array_values(array_unique(array_merge(
+            $rolePermissionMap['Divisi Pendidikan'] ?? ['dashboard.view'],
+            ['lms.view', 'academic.view', 'pembelajaran.kurikulum.view', 'mutabaah.dashboard.view', 'mutabaah.daily.view', 'mutabaah.report.view'],
+        )));
+
+        // Lengkapi izin Yayasan & Ketua Yayasan untuk pemantauan Tata Tertib/Kedisiplinan Yayasan
+        foreach (['Yayasan', 'Ketua Yayasan', 'Pengurus Yayasan', 'Sekretaris Yayasan', 'Bendahara Yayasan'] as $yRole) {
+            $rolePermissionMap[$yRole] = array_values(array_unique(array_merge(
+                $rolePermissionMap[$yRole] ?? ['dashboard.view'],
+                ['discipline.point.view'],
+            )));
+        }
+
         $rolePermissionMap['Super Admin'] = $permissions;
 
         // These permissions were previously assigned through a broad leader

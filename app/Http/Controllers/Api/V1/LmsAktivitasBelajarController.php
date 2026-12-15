@@ -22,10 +22,15 @@ class LmsAktivitasBelajarController extends Controller
 
     public function index(Request $request): AnonymousResourceCollection
     {
-        $this->authorizeView($request->user());
+        $user = $request->user();
+        $this->authorizeView($user);
         $filters = $request->only(['search', 'modul_ajar_id', 'jenis_aktivitas', 'status']);
-        if ($this->isTeacher($request->user())) {
-            $filters['guru_id'] = $this->teacherEmployeeId($request->user());
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        if ($user && ! $accessScope->hasGlobalScope($user)) {
+            $filters['unit_ids'] = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+        }
+        if ($this->isTeacher($user)) {
+            $filters['guru_id'] = $this->teacherEmployeeId($user);
         }
         $perPage = (int) $request->get('per_page', 15);
         $orderBy = $request->get('order_by', 'urutan');

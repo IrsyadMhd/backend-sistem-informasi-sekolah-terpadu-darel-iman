@@ -237,7 +237,7 @@ class NavigationService
         // Guru memusatkan KBM harian di Portal Guru (/portal-guru/workspace), sedangkan Kisi-kisi Ujian, Bank Soal, dan CBT Ujian tetap dapat diakses.
         if (in_array($menu->id, [
                 'akademik-jadwal', 'akademik-jadwal-ujian', 'presensi-gerbang', 'presensi-device', 'presensi-kbm',
-                'keuangan-dompet-belanja', 'master-tata-tertib',
+                'keuangan-dompet-belanja',
                 'lms-modul-ajar', 'lms-materi', 'lms-diskusi', 'lms-penugasan', 'lms-pengumpulan-tugas', 'lms-penilaian', 'lms-rapor',
             ], true)
             || in_array($menu->path, [
@@ -249,7 +249,6 @@ class NavigationService
                 '/absensi/kbm',
                 '/dashboard/absensi/kbm',
                 '/dashboard/keuangan/dompet-belanja',
-                '/dashboard/tata-tertib',
                 '/dashboard/lms/modul-ajar',
                 '/dashboard/lms/materi',
                 '/dashboard/lms/diskusi',
@@ -259,7 +258,7 @@ class NavigationService
                 '/dashboard/lms/rapor',
             ], true)) {
             $isManagementOrAdmin = RoleName::userHasAny($user, [
-                'super admin', 'superadmin', 'super_admin', 'admin',
+                'super admin', 'superadmin', 'super_admin', 'admin', 'admin unit', 'admin_unit',
                 'kepala sekolah', 'kepala_sekolah', 'kepsek',
                 'wakil kepala sekolah', 'waka', 'waka_kurikulum', 'waka_kesiswaan',
                 'tata usaha', 'tu', 'staf_tu', 'staff tu', 'admin tu', 'operator',
@@ -268,9 +267,32 @@ class NavigationService
             ]);
             $isGuru = RoleName::userHasAny($user, [
                 'guru', 'guru mata pelajaran', 'guru pai', 'guru tahfizh', 'guru bk', 'wali kelas', 'walas',
+                'musyrif', 'musyrifah',
             ]);
 
             if ($isGuru && ! $isManagementOrAdmin) {
+                return false;
+            }
+        }
+
+        // 2b. Sembunyikan menu operasional LMS untuk role non-LMS (Yayasan, TU, Operator, Waka Kesiswaan, Musyrif/Musyrifah)
+        // kecuali user juga merangkap role kurikulum/pengajar/admin unit.
+        if (str_starts_with((string) $menu->id, 'lms-') || str_starts_with((string) $menu->path, '/dashboard/lms/')) {
+            $isNonLmsRole = RoleName::userHasAny($user, [
+                'yayasan', 'ketua yayasan', 'pengurus yayasan', 'sekretaris yayasan', 'bendahara yayasan',
+                'tata usaha', 'tu', 'operator',
+                'waka kesiswaan', 'wakil kesiswaan', 'waka_kesiswaan',
+                'musyrif', 'musyrifah',
+            ]);
+            $hasLmsScopeRole = RoleName::userHasAny($user, [
+                'super admin', 'superadmin', 'super_admin', 'admin', 'admin unit', 'admin_unit',
+                'kepala sekolah', 'kepala_sekolah', 'kepsek', 'wakil kepala sekolah',
+                'waka kurikulum', 'wakil kurikulum', 'waka_kurikulum',
+                'divisi pendidikan', 'divisi_pendidikan', 'divisi kurikulum', 'kepala bidang pendidikan',
+                'guru', 'guru mata pelajaran', 'guru pai', 'guru tahfizh', 'guru bk', 'wali kelas', 'walas',
+            ]);
+
+            if ($isNonLmsRole && ! $hasLmsScopeRole) {
                 return false;
             }
         }

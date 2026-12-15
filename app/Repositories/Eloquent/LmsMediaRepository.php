@@ -22,6 +22,10 @@ class LmsMediaRepository implements LmsMediaRepositoryInterface
             $query->whereHas('materi', fn ($materiQuery) => $materiQuery->where('guru_id', $filters['guru_id']));
         }
 
+        if (isset($filters['unit_ids']) && is_array($filters['unit_ids'])) {
+            $query->whereHas('materi.modulAjar', fn ($modulQuery) => $modulQuery->whereIn('unit_pendidikan_id', $filters['unit_ids']));
+        }
+
         if (! empty($filters['tipe_file'])) {
             $query->where('tipe_file', strtolower($filters['tipe_file']));
         }

@@ -315,17 +315,26 @@ class ScheduleController extends Controller
         $this->authorizeView($user);
         $unitIds = $this->accessibleUnitIds($user);
 
-        // Pasangan relasi guru dan mata pelajaran dari jadwal & penugasan mapel
+        $scopedEmployeeIds = ! empty($unitIds)
+            ? Employee::query()->whereIn('unit_id', $unitIds)->pluck('id')->all()
+            : null;
+
+        // Pasangan relasi guru dan mata pelajaran dari jadwal & penugasan mapel (terkunci ke unit akses)
         $pairs = DB::table('class_schedules')
             ->select('employee_id as guru_id', 'subject_id')
             ->whereNotNull('employee_id')
             ->whereNotNull('subject_id')
             ->whereNull('deleted_at')
             ->where('is_active', true)
+            ->when($scopedEmployeeIds !== null, fn ($q) => $q->whereIn('employee_id', $scopedEmployeeIds))
             ->distinct()
             ->get()
             ->concat(
-                DB::table('subject_teachers')->select('guru_id', 'subject_id')->distinct()->get()
+                DB::table('subject_teachers')
+                    ->select('guru_id', 'subject_id')
+                    ->when($scopedEmployeeIds !== null, fn ($q) => $q->whereIn('guru_id', $scopedEmployeeIds))
+                    ->distinct()
+                    ->get()
             )
             ->unique(fn ($i) => $i->guru_id . '-' . $i->subject_id);
 
@@ -337,6 +346,7 @@ class ScheduleController extends Controller
             ->whereNotNull('employee_id')
             ->whereNull('deleted_at')
             ->where('is_active', true)
+            ->when($scopedEmployeeIds !== null, fn ($q) => $q->whereIn('employee_id', $scopedEmployeeIds))
             ->distinct()
             ->pluck('employee_id')
             ->concat(
@@ -344,6 +354,7 @@ class ScheduleController extends Controller
                     ->whereNotNull('teacher_id')
                     ->whereNull('deleted_at')
                     ->where('is_active', true)
+                    ->when($scopedEmployeeIds !== null, fn ($q) => $q->whereIn('employee_id', $scopedEmployeeIds))
                     ->distinct()
                     ->pluck('teacher_id')
             )

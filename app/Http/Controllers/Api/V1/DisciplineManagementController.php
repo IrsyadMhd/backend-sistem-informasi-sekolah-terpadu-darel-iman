@@ -349,7 +349,7 @@ class DisciplineManagementController extends Controller
         }
 
         $category = DisciplineCategory::findOrFail($validated['category_id']);
-        $points = $validated['points'] ? (int) $validated['points'] : (int) $category->point_weight;
+        $points = ! empty($validated['points']) ? (int) $validated['points'] : (int) $category->point_weight;
 
         $activeYear = AcademicYear::where('is_active', true)->first();
         $activeSemester = Semester::where('is_active', true)->first();
@@ -794,14 +794,26 @@ class DisciplineManagementController extends Controller
     public function principalOverview(Request $request): JsonResponse
     {
         $user = $request->user();
+        $isGlobal = $user && $this->accessScope->hasGlobalScope($user);
+        $isUnitLeader = $user && $user->hasAnyRole([
+            'Admin Unit', 'admin_unit', 'Admin Sekolah', 'admin_sekolah',
+            'Kepala Sekolah', 'kepala_sekolah', 'Wakil Kepala Sekolah',
+            'Waka Kesiswaan', 'waka_kesiswaan', 'Wakil Kesiswaan', 'wakil_kesiswaan',
+            'Waka Kurikulum', 'waka_kurikulum', 'Tata Usaha', 'tata_usaha', 'Guru BK', 'guru_bk',
+        ]);
+        abort_unless($isGlobal || $isUnitLeader, 403, 'Akses ditolak: Ringkasan kedisiplinan unit hanya untuk pimpinan satuan pendidikan.');
+
         $unitId = $request->query('unit_id');
-        if (! $unitId || in_array(strtolower((string) $unitId), ['all', 'semua'], true)) {
-            $accessible = $this->accessScope->accessibleEducationUnits($user)->pluck('id')->toArray();
-            $unitId = $user?->employee?->education_unit_id ?: ($accessible[0] ?? null);
-            if (! $unitId) {
-                $firstUnit = EducationUnit::first();
-                $unitId = $firstUnit?->id;
+        if (! $isGlobal) {
+            $accessible = $this->accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+            if ($unitId && ! in_array(strtolower((string) $unitId), ['all', 'semua'], true)) {
+                abort_unless(in_array((string) $unitId, array_map('strval', $accessible), true), 403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
+            } else {
+                $unitId = $accessible[0] ?? null;
             }
+        } elseif (! $unitId || in_array(strtolower((string) $unitId), ['all', 'semua'], true)) {
+            $firstUnit = EducationUnit::first();
+            $unitId = $firstUnit?->id;
         }
 
         $unit = EducationUnit::find($unitId);
@@ -923,6 +935,14 @@ class DisciplineManagementController extends Controller
      */
     public function divisiOverview(Request $request): JsonResponse
     {
+        $user = $request->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        abort_unless(
+            $user && $accessScope->hasCrossUnitScope($user),
+            403,
+            'Akses ditolak: Ringkasan kedisiplinan lintas unit hanya untuk Divisi Pendidikan, Yayasan, atau Super Admin.'
+        );
+
         $activeYear = AcademicYear::where('is_active', true)->first();
         $unitParam = $request->query('unit_id');
         $selectedUnitId = ($unitParam && $unitParam !== 'all') ? (string) $unitParam : null;
@@ -1180,6 +1200,13 @@ class DisciplineManagementController extends Controller
      */
     public function foundationOverview(Request $request): JsonResponse
     {
+        $user = $request->user();
+        abort_unless(
+            $user && $this->accessScope->hasGlobalScope($user),
+            403,
+            'Akses ditolak: Ringkasan kedisiplinan yayasan hanya untuk Pengurus Yayasan, Divisi Pendidikan, atau Super Admin.'
+        );
+
         $activeYear = AcademicYear::where('is_active', true)->first();
 
         // 1. Kasus Kritis / Berat untuk Pengurus Yayasan:

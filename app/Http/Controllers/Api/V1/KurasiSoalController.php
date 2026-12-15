@@ -100,9 +100,22 @@ class KurasiSoalController extends Controller
 
     public function options(): JsonResponse
     {
-        $units = EducationUnit::select('id', 'name', 'code')->orderBy('name')->get();
-        $subjects = Subject::select('id', 'name', 'kode_mapel')->orderBy('name')->get();
+        $user = request()->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        $allowedUnitIds = ($user && ! $accessScope->hasGlobalScope($user))
+            ? $accessScope->accessibleEducationUnits($user)->pluck('id')->all()
+            : null;
+
+        $units = EducationUnit::select('id', 'name', 'code')
+            ->when($allowedUnitIds !== null, fn ($q) => $q->whereIn('id', $allowedUnitIds))
+            ->orderBy('name')
+            ->get();
+        $subjects = Subject::select('id', 'name', 'kode_mapel')
+            ->when($allowedUnitIds !== null, fn ($q) => $q->whereIn('unit_pendidikan_id', $allowedUnitIds))
+            ->orderBy('name')
+            ->get();
         $teachers = Employee::whereNotNull('unit_id')
+            ->when($allowedUnitIds !== null, fn ($q) => $q->whereIn('unit_id', $allowedUnitIds))
             ->select('id', 'nama_lengkap', 'niy', 'nik', 'unit_id')
             ->with(['unit:id,name,code'])
             ->orderBy('nama_lengkap')

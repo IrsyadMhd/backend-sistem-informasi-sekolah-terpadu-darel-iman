@@ -30,6 +30,10 @@ class LmsAktivitasBelajarRepository implements LmsAktivitasBelajarRepositoryInte
             $query->whereHas('modulAjar', fn ($modulQuery) => $modulQuery->where('guru_id', $filters['guru_id']));
         }
 
+        if (isset($filters['unit_ids']) && is_array($filters['unit_ids'])) {
+            $query->whereHas('modulAjar', fn ($modulQuery) => $modulQuery->whereIn('unit_pendidikan_id', $filters['unit_ids']));
+        }
+
         if (! empty($filters['jenis_aktivitas'])) {
             $query->where('jenis_aktivitas', $filters['jenis_aktivitas']);
         }

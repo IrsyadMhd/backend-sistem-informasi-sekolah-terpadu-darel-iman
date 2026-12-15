@@ -258,9 +258,26 @@ return response()->json(['success' => true, 'message' => $this->service->bulkRes
 
     public function audit(Request $request): JsonResponse
     {
-        abort_unless($this->accessScope->isSupervisor($request->user()) || $request->user()->can('mutabaah.report.view'), 403);
+        $user = $request->user();
+        abort_unless($this->accessScope->isSupervisor($user) || $user->can('mutabaah.report.view'), 403);
 
-        return response()->json(['data' => MutabaahActivityLog::with('user:id,name')->latest('created_at')->paginate(25)]);
+        $query = MutabaahActivityLog::with('user:id,name')->latest('created_at');
+        if (! $this->dataScope->isFoundationWide($user)) {
+            $allowedUnitIds = app(\App\Services\AccessScopeService::class)
+                ->accessibleEducationUnits($user)
+                ->pluck('id')
+                ->all();
+            $unitUserIds = \App\Models\Employee::query()
+                ->whereIn('unit_id', $allowedUnitIds)
+                ->whereNotNull('user_id')
+                ->pluck('user_id')
+                ->push($user->id)
+                ->unique()
+                ->all();
+            $query->whereIn('user_id', $unitUserIds);
+        }
+
+        return response()->json(['data' => $query->paginate(25)]);
     }
 
     private function authorizeAction(Request $request, string $resource, string $action): void

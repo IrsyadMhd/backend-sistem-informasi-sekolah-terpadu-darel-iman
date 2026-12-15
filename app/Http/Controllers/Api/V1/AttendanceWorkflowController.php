@@ -1161,17 +1161,21 @@ class AttendanceWorkflowController extends Controller
 
         $user = $request->user();
         $unitId = $request->input('unit_id');
-        if (! empty($unitId)) {
-            $unitIds = [(string) $unitId];
-        } elseif ($this->accessScopeService->hasGlobalScope($user)) {
-            $unitIds = [];
+        if ($this->accessScopeService->hasGlobalScope($user)) {
+            $unitIds = ! empty($unitId) && $unitId !== 'all' ? [(string) $unitId] : [];
         } else {
-            $unitIds = $this->accessScopeService->accessibleEducationUnits($user)
+            $allowedUnitIds = $this->accessScopeService->accessibleEducationUnits($user)
                 ->pluck('id')
                 ->filter()
                 ->map(fn ($id) => (string) $id)
                 ->values()
                 ->all();
+            if (! empty($unitId) && $unitId !== 'all') {
+                abort_unless(in_array((string) $unitId, $allowedUnitIds, true), 403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
+                $unitIds = [(string) $unitId];
+            } else {
+                $unitIds = $allowedUnitIds;
+            }
         }
 
         $refDate = $request->filled('date') ? \Carbon\Carbon::parse($request->input('date')) : now();

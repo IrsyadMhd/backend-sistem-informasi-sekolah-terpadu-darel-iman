@@ -274,10 +274,14 @@ class ExamScheduleController extends Controller
             ? EducationUnit::query()
             : ($user ? $accessScope->accessibleEducationUnits($user) : EducationUnit::query());
 
-        $unitId = $request->query('unit_pendidikan_id');
-        if (! $isGlobal && empty($unitId) && $user) {
-            $firstAccessible = (clone $accessibleUnitsQuery)->first();
-            $unitId = $firstAccessible?->id;
+        $unitId = $request->query('unit_pendidikan_id') ?: $request->query('unit_id');
+        if (! $isGlobal && $user) {
+            $allowedUnitIds = (clone $accessibleUnitsQuery)->pluck('id')->all();
+            if (! empty($unitId)) {
+                abort_unless(in_array((string) $unitId, array_map('strval', $allowedUnitIds), true), 403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
+            } else {
+                $unitId = $allowedUnitIds[0] ?? null;
+            }
         }
 
         return response()->json([

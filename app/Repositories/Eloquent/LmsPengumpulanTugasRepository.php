@@ -84,6 +84,10 @@ class LmsPengumpulanTugasRepository implements LmsPengumpulanTugasRepositoryInte
             $query->where('siswa_id', $filters['siswa_id']);
         }
 
+        if (isset($filters['unit_ids']) && is_array($filters['unit_ids'])) {
+            $query->whereHas('siswa', fn ($q) => $q->whereIn('unit_id', $filters['unit_ids']));
+        }
+
         if (! empty($filters['status'])) {
             $query->where('status', $filters['status']);
         }

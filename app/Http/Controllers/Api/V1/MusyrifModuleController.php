@@ -1022,8 +1022,15 @@ class MusyrifModuleController extends Controller
                   ->orWhere('metadata->mutasi_type', '!=', 'keluar');
             });
 
-        // Filter unit jika ada unit_id dari request
+        // Filter unit jika ada unit_id dari request (validasi cakupan untuk non-global)
         if ($request->filled('unit_id') && $request->unit_id !== 'all') {
+            if (! $this->accessScope->hasGlobalScope($user)) {
+                abort_unless(
+                    $accessibleUnitIds->contains($request->unit_id),
+                    403,
+                    'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.'
+                );
+            }
             $studentsQuery->where('unit_id', $request->unit_id);
         } elseif ($accessibleUnitIds->isNotEmpty()) {
             $studentsQuery->where(function ($q) use ($accessibleUnitIds) {

@@ -303,7 +303,10 @@ class LmsMateriController extends Controller
         $unitIds = [];
         if ($isTeacher) {
             $employee = Employee::query()->where('user_id', $user->id)->first();
-            if ($employee && $employee->unit_id && empty($unitId)) {
+            if ($employee && $employee->unit_id) {
+                if (! empty($unitId) && $unitId !== $employee->unit_id) {
+                    abort(403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
+                }
                 $unitId = $employee->unit_id;
             }
         } elseif (! $this->canAccessAllUnits($user)) {
@@ -311,10 +314,7 @@ class LmsMateriController extends Controller
             if (empty($unitId)) {
                 $unitIds = $allowedUnitIds;
             } else {
-                if (! in_array($unitId, $allowedUnitIds, true)) {
-                    $unitIds = $allowedUnitIds;
-                    $unitId = null;
-                }
+                abort_unless(in_array($unitId, $allowedUnitIds, true), 403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
             }
         }
 

@@ -78,6 +78,16 @@ class AppNavigationSeeder extends Seeder
                         'platform' => 'web',
                     ],
                     [
+                        'id' => 'dash-waka-kesiswaan',
+                        'name' => 'Dashboard Waka Kesiswaan',
+                        'path' => '/dashboard/waka-kesiswaan',
+                        'icon' => 'HeartHandshake',
+                        'required_permissions' => ['dashboard.waka-kesiswaan.view'],
+                        'target_roles' => ['super_admin', 'admin', 'admin_unit', 'waka_kesiswaan', 'wakil_kesiswaan'],
+                        'sort_order' => 6,
+                        'platform' => 'web',
+                    ],
+                    [
                         'id' => 'dash-tu',
                         'name' => 'Dashboard Tata Usaha',
                         'path' => '/dashboard/tata-usaha',
@@ -119,6 +129,11 @@ class AppNavigationSeeder extends Seeder
                         'path' => '/dashboard/monitoring-divisi',
                         'icon' => 'CalendarCheck',
                         'required_permissions' => ['dashboard.pemantauan.lihat', 'divisi.monitoring'],
+                        'target_roles' => [
+                            'super_admin', 'admin',
+                            'yayasan', 'ketua_yayasan', 'pengurus_yayasan', 'sekretaris_yayasan', 'bendahara_yayasan',
+                            'divisi_pendidikan', 'kepala_bidang_pendidikan', 'divisi_kurikulum', 'divisi_kesiswaan', 'divisi_bahasa', 'divisi_program_khusus',
+                        ],
                         'sort_order' => 11,
                         'platform' => 'web',
                     ],
@@ -165,7 +180,13 @@ class AppNavigationSeeder extends Seeder
                         'name' => 'Pegawai & Guru',
                         'path' => '/dashboard/master/pegawai',
                         'icon' => 'Users',
-                        'required_permissions' => ['employee.view_all', 'foundation.employee.view', 'dashboard.pemantauan.lihat'],
+                        'required_permissions' => ['employee.view', 'employee.view_all', 'foundation.employee.view', 'dashboard.pemantauan.lihat'],
+                        'target_roles' => [
+                            'super_admin', 'admin', 'admin_unit',
+                            'yayasan', 'ketua_yayasan', 'pengurus_yayasan', 'sekretaris_yayasan', 'bendahara_yayasan',
+                            'divisi_pendidikan', 'kepala_bidang_pendidikan',
+                            'kepala_sekolah', 'tata_usaha', 'operator',
+                        ],
                         'sort_order' => 2,
                         'platform' => 'both',
                     ],
@@ -192,7 +213,8 @@ class AppNavigationSeeder extends Seeder
                         'name' => 'Tahun Ajaran',
                         'path' => '/dashboard/master/tahun-ajaran',
                         'icon' => 'Calendar',
-                        'required_permissions' => ['sistem.master_data'],
+                        'required_permissions' => ['sistem.master_data', 'academic.view'],
+                        'target_roles' => ['super_admin', 'admin', 'admin_unit', 'kepala_sekolah', 'tata_usaha', 'operator'],
                         'sort_order' => 5,
                         'platform' => 'web',
                     ],
@@ -201,7 +223,8 @@ class AppNavigationSeeder extends Seeder
                         'name' => 'Mata Pelajaran',
                         'path' => '/dashboard/master/mata-pelajaran',
                         'icon' => 'BookOpen',
-                        'required_permissions' => ['sistem.master_data'],
+                        'required_permissions' => ['sistem.master_data', 'academic.view'],
+                        'target_roles' => ['super_admin', 'admin', 'admin_unit', 'kepala_sekolah', 'waka_kurikulum', 'wakil_kurikulum', 'tata_usaha', 'operator'],
                         'sort_order' => 6,
                         'platform' => 'web',
                     ],
@@ -211,6 +234,7 @@ class AppNavigationSeeder extends Seeder
                         'path' => '/dashboard/master-hak-akses',
                         'icon' => 'ShieldCheck',
                         'required_permissions' => ['user.manage', 'sistem.hak_akses', 'sistem.master_data'],
+                        'target_roles' => ['super_admin', 'admin', 'admin_unit'],
                         'sort_order' => 7,
                         'platform' => 'web',
                     ],
@@ -240,15 +264,6 @@ class AppNavigationSeeder extends Seeder
                         'required_permissions' => ['student.view', 'student.manage', 'sistem.master_data'],
                         'sort_order' => 10,
                         'platform' => 'web',
-                    ],
-                    [
-                        'id' => 'master-tata-tertib',
-                        'name' => 'Tata Tertib & Poin',
-                        'path' => '/dashboard/tata-tertib',
-                        'icon' => 'ShieldCheck',
-                        'required_permissions' => ['discipline.point.view', 'discipline.point.manage', 'sistem.master_data'],
-                        'sort_order' => 11,
-                        'platform' => 'both',
                     ],
                 ],
             ],
@@ -431,9 +446,9 @@ class AppNavigationSeeder extends Seeder
             ],
             [
                 'id' => 'mutabaah',
-                'name' => 'Tahfizh & Mutabaah',
+                'name' => 'Tahfizh, Mutabaah & Kedisiplinan',
                 'icon' => 'BookHeart',
-                'description' => 'Catatan ibadah yaumiyah, hafalan Qur’an, dan adab santri',
+                'description' => 'Catatan ibadah yaumiyah, hafalan Qur’an, dan tata tertib kedisiplinan santri',
                 'sort_order' => 6,
                 'platform' => 'both',
                 'is_active' => true,
@@ -443,7 +458,7 @@ class AppNavigationSeeder extends Seeder
                         'name' => 'Mutabaah Yaumiyah',
                         'path' => '/mutabaah',
                         'icon' => 'BookHeart',
-                        'required_permissions' => ['mutabaah.daily.view', 'mutabaah.view'],
+                        'required_permissions' => ['mutabaah.daily.view', 'mutabaah.dashboard.view', 'mutabaah.view', 'teacher.mutabaah.view'],
                         'sort_order' => 1,
                         'platform' => 'both',
                     ],
@@ -452,8 +467,17 @@ class AppNavigationSeeder extends Seeder
                         'name' => 'Setoran Tahfizh',
                         'path' => '/dashboard/tahfizh',
                         'icon' => 'BookOpen',
-                        'required_permissions' => ['tahfizh.monitoring_target', 'tahfizh.input_setoran_harian'],
+                        'required_permissions' => ['tahfizh.monitoring_target', 'tahfizh.input_setoran_harian', 'teacher.tahfizh.view'],
                         'sort_order' => 2,
+                        'platform' => 'both',
+                    ],
+                    [
+                        'id' => 'master-tata-tertib',
+                        'name' => 'Tata Tertib & Poin',
+                        'path' => '/dashboard/tata-tertib',
+                        'icon' => 'ShieldCheck',
+                        'required_permissions' => ['discipline.point.view', 'discipline.point.manage', 'sistem.master_data'],
+                        'sort_order' => 3,
                         'platform' => 'both',
                     ],
                     [
@@ -866,6 +890,15 @@ class AppNavigationSeeder extends Seeder
                         'sort_order' => 3,
                         'platform' => 'web',
                     ],
+                    [
+                        'id' => 'ortu-tata-tertib',
+                        'name' => 'Tata Tertib & Poin',
+                        'path' => '/portal-orangtua?tab=discipline',
+                        'icon' => 'ShieldCheck',
+                        'target_roles' => ['parent'],
+                        'sort_order' => 4,
+                        'platform' => 'web',
+                    ],
                 ],
             ],
             [
@@ -1065,6 +1098,15 @@ class AppNavigationSeeder extends Seeder
                         'sort_order' => 1,
                         'platform' => 'web',
                     ],
+                    [
+                        'id' => 'siswa-tata-tertib',
+                        'name' => 'Tata Tertib & Poin',
+                        'path' => '/portal-siswa/tata-tertib',
+                        'icon' => 'ShieldCheck',
+                        'target_roles' => ['student'],
+                        'sort_order' => 2,
+                        'platform' => 'web',
+                    ],
                 ],
             ],
         ];
@@ -1086,6 +1128,16 @@ class AppNavigationSeeder extends Seeder
                     ['id' => $menuData['id']],
                     $menuData
                 );
+            }
+        }
+
+        // Pastikan menu dompet belanja mencakup role admin_unit secara idempoten
+        $walletMenu = AppMenu::query()->find('keuangan-dompet-belanja');
+        if ($walletMenu) {
+            $roles = is_array($walletMenu->target_roles) ? $walletMenu->target_roles : [];
+            if (! in_array('admin_unit', $roles, true)) {
+                $roles[] = 'admin_unit';
+                $walletMenu->update(['target_roles' => array_values($roles)]);
             }
         }
 

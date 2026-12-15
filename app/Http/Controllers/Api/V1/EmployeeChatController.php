@@ -57,7 +57,18 @@ class EmployeeChatController extends Controller
             ]);
 
         // Scoping per unit (Super Admin / Yayasan / Divisi Pendidikan see all units)
-        if (filled($unitId) && $unitId !== 'all') {
+        $scopedUnitIds = ! empty($scope['user_unit_ids'])
+            ? $scope['user_unit_ids']
+            : ($userUnitId ? [$userUnitId] : []);
+
+        if (! $isGlobalScope) {
+            if (filled($unitId) && $unitId !== 'all') {
+                abort_unless(in_array((string) $unitId, array_map('strval', $scopedUnitIds), true), 403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
+                $query->where('unit_id', $unitId);
+            } elseif (! empty($scopedUnitIds)) {
+                $query->whereIn('unit_id', $scopedUnitIds);
+            }
+        } elseif (filled($unitId) && $unitId !== 'all') {
             $operator = \Illuminate\Support\Facades\DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
             $query->where(function ($q2) use ($unitId, $operator) {
                 $q2->where('unit_id', $unitId)
@@ -67,13 +78,6 @@ class EmployeeChatController extends Controller
                          ->orWhere('code', $operator, "%{$unitId}%");
                    });
             });
-        } elseif (! $isGlobalScope && blank($search)) {
-            $scopedUnitIds = ! empty($scope['user_unit_ids'])
-                ? $scope['user_unit_ids']
-                : ($userUnitId ? [$userUnitId] : []);
-            if (! empty($scopedUnitIds)) {
-                $query->whereIn('unit_id', $scopedUnitIds);
-            }
         }
 
         // Null-safe search filter
@@ -399,6 +403,21 @@ class EmployeeChatController extends Controller
         }
         abort_unless($this->isEmployeeUser($recipientUser), 403, 'Penerima pesan pegawai harus berstatus pegawai/staf.');
 
+        // Enforce unit isolation for employee-to-employee messages (allow same unit or global-scope leadership)
+        $senderScope = $this->chatAccess->resolveChatScope($user);
+        if (! $senderScope['can_view_all_units']) {
+            $recipientScope = $this->chatAccess->resolveChatScope($recipientUser);
+            if (! $recipientScope['can_view_all_units']) {
+                $senderUnits = array_map('strval', ! empty($senderScope['user_unit_ids']) ? $senderScope['user_unit_ids'] : array_filter([$senderScope['user_unit_id']]));
+                $recipientUnits = array_map('strval', ! empty($recipientScope['user_unit_ids']) ? $recipientScope['user_unit_ids'] : array_filter([$recipientScope['user_unit_id']]));
+                abort_unless(
+                    ! empty(array_intersect($senderUnits, $recipientUnits)),
+                    403,
+                    'Akses ditolak: Pegawai penerima berada di luar cakupan unit pendidikan Anda.'
+                );
+            }
+        }
+
         // Mark unread messages as read only if unread messages exist
         $hasUnread = PortalMessage::query()
             ->where('sender_user_id', $recipientUserId)
@@ -487,6 +506,21 @@ class EmployeeChatController extends Controller
             return response()->json(['success' => false, 'message' => 'Penerima tidak ditemukan.'], 404);
         }
         abort_unless($this->isEmployeeUser($recipientUser), 403, 'Penerima pesan pegawai harus berstatus pegawai/staf.');
+
+        // Enforce unit isolation for employee-to-employee messages (allow same unit or global-scope leadership)
+        $senderScope = $this->chatAccess->resolveChatScope($user);
+        if (! $senderScope['can_view_all_units']) {
+            $recipientScope = $this->chatAccess->resolveChatScope($recipientUser);
+            if (! $recipientScope['can_view_all_units']) {
+                $senderUnits = array_map('strval', ! empty($senderScope['user_unit_ids']) ? $senderScope['user_unit_ids'] : array_filter([$senderScope['user_unit_id']]));
+                $recipientUnits = array_map('strval', ! empty($recipientScope['user_unit_ids']) ? $recipientScope['user_unit_ids'] : array_filter([$recipientScope['user_unit_id']]));
+                abort_unless(
+                    ! empty(array_intersect($senderUnits, $recipientUnits)),
+                    403,
+                    'Akses ditolak: Pegawai penerima berada di luar cakupan unit pendidikan Anda.'
+                );
+            }
+        }
 
         $existingStudentId = PortalMessage::query()
             ->where(fn ($q) => $q->where('sender_user_id', $recipientUserId)->orWhere('recipient_user_id', $recipientUserId))

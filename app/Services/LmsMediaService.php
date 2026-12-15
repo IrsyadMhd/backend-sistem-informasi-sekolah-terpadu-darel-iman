@@ -119,11 +119,19 @@ class LmsMediaService
         $query = LmsMateri::select('id', 'judul', 'modul_ajar_id')
             ->with(['modulAjar:id,judul_modul,kode_modul']);
 
-        if ($user && $user->hasRole(['Guru', 'guru', 'Guru Mata Pelajaran', 'guru_mata_pelajaran']) && ! $user->hasRole('Super Admin')) {
-            $employeeId = \App\Models\Employee::where('user_id', $user->id)->value('id');
-            if ($employeeId) {
-                $query->whereHas('modulAjar', function ($q) use ($employeeId) {
-                    $q->where('guru_id', $employeeId);
+        if ($user) {
+            $accessScope = app(\App\Services\AccessScopeService::class);
+            if (! $accessScope->hasGlobalScope($user)) {
+                $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+                $isTeacher = $user->hasAnyRole(['Guru', 'guru', 'Guru Mata Pelajaran', 'guru_mata_pelajaran', 'Wali Kelas', 'wali_kelas', 'Guru Tahfizh', 'guru_tahfizh'])
+                    && ! $user->hasAnyRole(['Admin Unit', 'admin_unit', 'Admin Sekolah', 'admin_sekolah', 'Kepala Sekolah', 'kepala_sekolah', 'Waka Kurikulum', 'waka_kurikulum', 'Tata Usaha', 'tata_usaha']);
+                $employeeId = $isTeacher ? \App\Models\Employee::where('user_id', $user->id)->value('id') : null;
+
+                $query->whereHas('modulAjar', function ($q) use ($allowedUnitIds, $employeeId) {
+                    $q->whereIn('unit_pendidikan_id', $allowedUnitIds);
+                    if ($employeeId) {
+                        $q->where('guru_id', $employeeId);
+                    }
                 });
             }
         }

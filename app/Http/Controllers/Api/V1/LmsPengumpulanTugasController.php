@@ -18,7 +18,22 @@ class LmsPengumpulanTugasController extends Controller
 
     public function index(Request $request): AnonymousResourceCollection
     {
+        $user = $request->user();
         $filters = $request->only(['search', 'penugasan_id', 'siswa_id', 'status', 'is_graded']);
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        if ($user && ! $accessScope->hasGlobalScope($user)) {
+            if ($user->hasAnyRole(['Siswa', 'Orang Tua'])) {
+                $allowedStudentIds = $accessScope->accessibleStudents($user)->pluck('id')->all();
+                if (! empty($filters['siswa_id'])) {
+                    abort_unless(in_array((string) $filters['siswa_id'], array_map('strval', $allowedStudentIds), true), 403, 'Akses ditolak: Siswa berada di luar cakupan akses Anda.');
+                } elseif (! empty($allowedStudentIds)) {
+                    $filters['siswa_id'] = $allowedStudentIds[0];
+                }
+            } else {
+                $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+                $filters['unit_ids'] = $allowedUnitIds;
+            }
+        }
         $perPage = (int) $request->get('per_page', 15);
         $orderBy = $request->get('order_by', 'created_at');
         $orderDir = $request->get('order_dir', 'desc');
@@ -50,6 +65,8 @@ class LmsPengumpulanTugasController extends Controller
             ], 404);
         }
 
+        $this->assertCanAccessSubmission(request()->user(), $pengumpulan);
+
         return response()->json([
             'success' => true,
             'data' => new LmsPengumpulanTugasResource($pengumpulan),
@@ -58,6 +75,15 @@ class LmsPengumpulanTugasController extends Controller
 
     public function update(LmsPengumpulanTugasRequest $request, string $id): JsonResponse
     {
+        $existing = $this->service->cariBerdasarkanId($id);
+        if (! $existing) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengumpulan tugas tidak ditemukan atau gagal diperbarui.',
+            ], 404);
+        }
+        $this->assertCanAccessSubmission($request->user(), $existing);
+
         $pengumpulan = $this->service->ubah($id, $request->validated());
 
         if (! $pengumpulan) {
@@ -99,6 +125,15 @@ class LmsPengumpulanTugasController extends Controller
 
     public function destroy(string $id): JsonResponse
     {
+        $existing = $this->service->cariBerdasarkanId($id);
+        if (! $existing) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengumpulan tugas tidak ditemukan atau gagal dihapus.',
+            ], 404);
+        }
+        $this->assertCanAccessSubmission(request()->user(), $existing);
+
         $deleted = $this->service->hapus($id);
 
         if (! $deleted) {
@@ -149,5 +184,32 @@ class LmsPengumpulanTugasController extends Controller
             'success' => true,
             'data' => $options,
         ]);
+    }
+
+    private function assertCanAccessSubmission(?\App\Models\User $user, $pengumpulan): void
+    {
+        if (! $user) {
+            abort(401, 'Unauthenticated.');
+        }
+
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        if ($accessScope->hasGlobalScope($user)) {
+            return;
+        }
+
+        $pengumpulan->loadMissing(['siswa', 'penugasan.kelas']);
+        if ($user->hasAnyRole(['Siswa', 'Orang Tua'])) {
+            $canSee = $accessScope->accessibleStudents($user)->where('id', $pengumpulan->siswa_id)->exists();
+            abort_unless($canSee, 403, 'Akses ditolak: Pengumpulan tugas berada di luar cakupan akses Anda.');
+            return;
+        }
+
+        $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+        $submissionUnitId = $pengumpulan->siswa?->unit_id ?: $pengumpulan->penugasan?->kelas?->unit_pendidikan_id;
+        abort_unless(
+            $submissionUnitId && in_array((string) $submissionUnitId, array_map('strval', $allowedUnitIds), true),
+            403,
+            'Akses ditolak: Pengumpulan tugas berada di luar cakupan unit pendidikan Anda.'
+        );
     }
 }

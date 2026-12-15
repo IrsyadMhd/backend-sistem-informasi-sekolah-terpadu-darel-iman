@@ -54,6 +54,10 @@ class ModulSemesterRepository implements ModulSemesterRepositoryInterface
             $query->where('unit_pendidikan_id', $filters['unit_pendidikan_id']);
         }
 
+        if (isset($filters['unit_ids']) && is_array($filters['unit_ids'])) {
+            $query->whereIn('unit_pendidikan_id', $filters['unit_ids']);
+        }
+
         if (! empty($filters['kelas_id'])) {
             $query->where('kelas_id', $filters['kelas_id']);
         }

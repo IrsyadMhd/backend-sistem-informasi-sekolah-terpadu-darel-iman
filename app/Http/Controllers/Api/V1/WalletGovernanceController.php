@@ -24,10 +24,12 @@ class WalletGovernanceController extends Controller
     public function unitSettings(Request $request): JsonResponse
     {
         $user = $request->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
         $unitsQuery = EducationUnit::query()->orderBy('name');
 
-        if ($user && ! $user->hasAnyRole(['Super Admin', 'super_admin', 'Admin', 'admin', 'Yayasan', 'yayasan']) && $user->unit_id) {
-            $unitsQuery->where('id', $user->unit_id);
+        if ($user && ! $accessScope->hasGlobalScope($user)) {
+            $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+            $unitsQuery->whereIn('id', $allowedUnitIds);
         }
 
         $units = $unitsQuery->get();
@@ -58,12 +60,16 @@ class WalletGovernanceController extends Controller
     public function updateUnitSetting(Request $request, string $unitId): JsonResponse
     {
         $user = $request->user();
-        if (! $user || ! $user->hasAnyRole(['Super Admin', 'super_admin', 'Admin', 'admin', 'Kepala Sekolah', 'kepala_sekolah', 'Tata Usaha', 'tata_usaha', 'Operator', 'operator'])) {
-            return response()->json(['success' => false, 'message' => 'Hanya Kepala Sekolah, Tata Usaha, atau Admin yang dapat mengubah aturan unit.'], 403);
+        if (! $user || ! $user->hasAnyRole(['Super Admin', 'super_admin', 'Admin', 'admin', 'Admin Unit', 'admin_unit', 'Kepala Sekolah', 'kepala_sekolah', 'Tata Usaha', 'tata_usaha', 'Operator', 'operator'])) {
+            return response()->json(['success' => false, 'message' => 'Hanya Kepala Sekolah, Admin Unit, Tata Usaha, atau Admin yang dapat mengubah aturan unit.'], 403);
         }
 
-        if (! $user->hasAnyRole(['Super Admin', 'super_admin', 'Admin', 'admin']) && $user->unit_id && $user->unit_id !== $unitId) {
-            return response()->json(['success' => false, 'message' => 'Anda hanya dapat mengatur unit pendidikan Anda sendiri.'], 403);
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        if (! $accessScope->hasGlobalScope($user)) {
+            $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+            if (! in_array((string) $unitId, array_map('strval', $allowedUnitIds), true)) {
+                return response()->json(['success' => false, 'message' => 'Anda hanya dapat mengatur unit pendidikan Anda sendiri.'], 403);
+            }
         }
 
         $validated = $request->validate([
