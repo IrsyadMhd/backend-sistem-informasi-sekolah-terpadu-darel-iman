@@ -297,6 +297,25 @@ class NavigationService
             }
         }
 
+        // 2c. Sembunyikan menu operasional harian kelas (Presensi KBM, Verifikasi Izin Harian, Jadwal Ujian)
+        // dari role Yayasan murni (fokus monitoring eksekutif lintas unit).
+        if (in_array($menu->id, ['presensi-kbm', 'presensi-verifikasi-izin', 'akademik-jadwal-ujian'], true)
+            || in_array($menu->path, ['/absensi/kbm', '/dashboard/absensi/kbm', '/absensi/verifikasi-izin', '/dashboard/jadwal-ujian'], true)) {
+            $isYayasanRole = RoleName::userHasAny($user, [
+                'yayasan', 'ketua yayasan', 'pengurus yayasan', 'sekretaris yayasan', 'bendahara yayasan',
+            ]);
+            $hasSchoolOpRole = RoleName::userHasAny($user, [
+                'super admin', 'superadmin', 'super_admin', 'admin', 'admin unit', 'admin_unit',
+                'kepala sekolah', 'kepala_sekolah', 'kepsek', 'wakil kepala sekolah',
+                'waka kurikulum', 'wakil kurikulum', 'waka kesiswaan', 'wakil kesiswaan',
+                'divisi pendidikan', 'divisi_pendidikan', 'kepala bidang pendidikan',
+                'tata usaha', 'tu', 'operator', 'guru', 'wali kelas',
+            ]);
+            if ($isYayasanRole && ! $hasSchoolOpRole) {
+                return false;
+            }
+        }
+
         // 3. Strict scoping untuk menu Mutabaah Master (/mutabaah, /dashboard/mutabaah):
         // Orang Tua dan Siswa dilarang mengakses Dashboard Mutabaah institusi.
         // Orang Tua mengakses mutabaah di Portal Orang Tua (/portal-orangtua), dan Siswa di Portal Siswa (/portal-siswa).

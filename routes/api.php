@@ -576,7 +576,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('students', StudentController::class)->only(['update'])
         ->middleware('permission:student.update|student.edit|academic.manage|sistem.master_data');
     Route::apiResource('students', StudentController::class)->only(['destroy'])
-        ->middleware('permission:student.delete|sistem.master_data|kesiswaan.data_lengkap_siswa');
+        ->middleware('permission:student.delete|sistem.master_data');
 
     // Student Statuses CRUD & Dropdown (SSOT Master Data Status Siswa)
     Route::get('/student-statuses/dropdown', [StudentStatusController::class, 'dropdown']);

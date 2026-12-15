@@ -14,7 +14,7 @@ class MutabaahPortalController extends Controller
 
     public function children(Request $request): JsonResponse
     {
-        $this->allow($request, 'mutabaah.daily.view', 'mutabaah.parent.monitor');
+        $this->allow($request, 'mutabaah.daily.view', 'mutabaah.parent.monitor', 'mutabaah.dashboard.view', 'mutabaah.report.view');
         $filters = $request->only(['unit_id', 'class_id', 'search']);
 
         return $this->ok('Daftar anak berhasil dimuat.', $this->service->children($request->user(), $filters));
@@ -22,7 +22,7 @@ class MutabaahPortalController extends Controller
 
     public function parentOverview(Request $request, string $studentId): JsonResponse
     {
-        $this->allow($request, 'mutabaah.daily.view', 'mutabaah.parent.monitor');
+        $this->allow($request, 'mutabaah.daily.view', 'mutabaah.parent.monitor', 'mutabaah.dashboard.view', 'mutabaah.report.view');
         $data = $request->validate(['date' => ['nullable', 'date']]);
 
         return $this->ok('Mutaba’ah anak berhasil dimuat.', $this->service->overview($this->service->parentStudent($request->user(), $studentId), $data));
@@ -30,7 +30,7 @@ class MutabaahPortalController extends Controller
 
     public function parentHistory(Request $request, string $studentId): JsonResponse
     {
-        $this->allow($request, 'mutabaah.daily.view', 'mutabaah.parent.monitor');
+        $this->allow($request, 'mutabaah.daily.view', 'mutabaah.parent.monitor', 'mutabaah.dashboard.view', 'mutabaah.report.view');
         $data = $this->historyFilters($request);
 
         return $this->ok('Riwayat anak berhasil dimuat.', $this->service->history($this->service->parentStudent($request->user(), $studentId), $data));

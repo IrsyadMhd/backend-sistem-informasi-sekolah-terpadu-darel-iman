@@ -1038,7 +1038,11 @@ class RolePermissionSeeder extends Seeder
             'role.manage',
             'user.manage',
         ];
-        $tuAndOperatorRoles = ['Tata Usaha', 'TU', 'tu', 'tata_usaha', 'Operator', 'operator'];
+        $tuAndOperatorRoles = [
+            'Tata Usaha', 'TU', 'tu', 'tata_usaha', 'Operator', 'operator',
+            'Divisi Pendidikan', 'divisi_pendidikan', 'Kepala Bidang Pendidikan',
+            'Divisi Kurikulum', 'Divisi Kesiswaan', 'Divisi Bahasa', 'Divisi Program Khusus',
+        ];
 
         // Dashboard role-based access: setiap role hanya menerima permission dashboard
         // sesuai kewenangannya (sesuai DASHBOARD_ROLE_ROUTE_MATRIX).
