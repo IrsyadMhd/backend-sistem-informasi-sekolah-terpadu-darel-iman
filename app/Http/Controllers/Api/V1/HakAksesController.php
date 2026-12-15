@@ -93,7 +93,13 @@ class HakAksesController extends Controller
      */
     public function indexRoles(Request $request): JsonResponse
     {
-        $this->assertCanViewGlobalRoleAccess($request);
+        $user = $request->user();
+        $canManageGlobal = $this->accessScope->canManageGlobalAccess($user);
+        if ($canManageGlobal) {
+            $this->assertCanViewGlobalRoleAccess($request);
+        } else {
+            $this->accessScope->assertAccessManagement($user);
+        }
         $search = $request->get('search', '');
 
         $query = Role::withCount(['permissions', 'users'])
@@ -105,8 +111,19 @@ class HakAksesController extends Controller
             $query->where('name', $likeOp, "%{$search}%");
         }
 
-        $roles = $query->with(['permissions', 'menuAccesses'])->get()
-            ->map(fn ($r) => $this->formatRolePayload($r, true));
+        $roles = $query->with(['permissions', 'menuAccesses'])->get();
+        if (! $canManageGlobal) {
+            $roles = $roles->filter(function ($role) {
+                $policy = RolePolicyDefaults::extractFromRole($role);
+                return in_array($policy['scope_type'] ?? '', ['education_unit', 'own_assignments'], true)
+                    && ! (bool) ($policy['can_manage_global_access'] ?? false)
+                    && ! (bool) ($policy['can_switch_unit'] ?? false)
+                    && (int) ($policy['level'] ?? 99) > 2
+                    && ! in_array($policy['portal_group'] ?? '', ['operator', 'tu'], true)
+                    && ! $role->permissions->contains('name', 'employee.role_access.manage');
+            });
+        }
+        $roles = $roles->map(fn ($r) => $this->formatRolePayload($r, true))->values();
 
         return response()->json([
             'success' => true,
@@ -122,6 +139,7 @@ class HakAksesController extends Controller
     {
         $this->accessScope->assertGlobalAccessManagement($request->user());
         $validated = $this->validateRolePayload($request);
+        $this->assertUnitAccessManagerPolicy($validated);
 
         $user = $request->user();
         $isSuperAdmin = $user && ($user->hasRole('Super Admin') || $user->hasRole('super_admin') || $user->hasRole('Superadmin'));
@@ -210,6 +228,7 @@ class HakAksesController extends Controller
         $role = Role::findOrFail($id);
 
         $validated = $this->validateRolePayload($request, $role->id);
+        $this->assertUnitAccessManagerPolicy($validated, $role);
 
         $user = $request->user();
         $isSuperAdmin = $user && ($user->hasRole('Super Admin') || $user->hasRole('super_admin') || $user->hasRole('Superadmin'));
@@ -360,6 +379,32 @@ class HakAksesController extends Controller
             'success' => true,
             'message' => "Role '{$name}' berhasil dihapus.",
         ]);
+    }
+
+    private function assertUnitAccessManagerPolicy(array $validated, ?Role $existingRole = null): void
+    {
+        $permissions = array_key_exists('permissions', $validated)
+            ? ($validated['permissions'] ?? [])
+            : ($existingRole?->permissions()->pluck('name')->all() ?? []);
+        if (! in_array('employee.role_access.manage', $permissions, true)) {
+            return;
+        }
+
+        $level = (int) ($validated['level'] ?? $existingRole?->level ?? 99);
+        $scope = $validated['scope_type'] ?? $existingRole?->scope_type;
+        $portalGroup = $validated['portal_group'] ?? $existingRole?->portal_group;
+        $canSwitchUnit = (bool) ($validated['can_switch_unit'] ?? $existingRole?->can_switch_unit ?? false);
+        $canManageGlobal = (bool) ($validated['can_manage_global_access'] ?? $existingRole?->can_manage_global_access ?? false);
+
+        abort_if(
+            $level !== 3
+                || $scope !== 'education_unit'
+                || $canSwitchUnit
+                || $canManageGlobal
+                || in_array($portalGroup, ['operator', 'tu'], true),
+            422,
+            'Role pengelola akses unit harus berada di tingkat Admin Unit, terbatas pada unit sendiri, dan tidak dapat mengelola akses global.'
+        );
     }
 
     private function validateRolePayload(Request $request, ?int $ignoreRoleId = null): array
