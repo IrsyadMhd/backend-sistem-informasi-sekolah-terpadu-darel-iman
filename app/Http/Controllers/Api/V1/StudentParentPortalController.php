@@ -2867,6 +2867,200 @@ class StudentParentPortalController extends Controller
         ]);
     }
 
+    private function resolvePortalGatePolicy(Student $student, string $today): array
+    {
+        $gate = Attendance::query()
+            ->where('student_id', $student->id)
+            ->whereDate('attendance_date', $today)
+            ->first();
+
+        $unitId = $student->unit_id
+            ?? $student->educationUnit?->id
+            ?? $student->kelas?->unit_pendidikan_id
+            ?? null;
+
+        $progType = strtolower(trim((string) (
+            $student->educationUnit?->program_type ??
+            $student->kelas?->unitPendidikan?->program_type ??
+            $student->program_type ??
+            'fullday'
+        )));
+        $isBoarding = $progType === 'boarding'
+            || str_contains(strtolower((string) ($student->kelas?->nama_kelas ?? '')), 'asrama')
+            || str_contains(strtolower((string) ($student->educationUnit?->name ?? '')), 'ponpes');
+
+        $scheduleConfig = $this->gateService->getScheduleConfig($unitId ? (string) $unitId : null);
+        $jamPulang = (string) ($scheduleConfig['jam_pulang'] ?? '14:15');
+        $toleransiPulang = (int) ($scheduleConfig['toleransi_pulang_menit'] ?? 30);
+
+        $nowWib = Carbon::now('Asia/Jakarta');
+        $cutoffCarbon = null;
+        $checkoutCutoffLabel = null;
+        if (preg_match('/^(\d{1,2}):(\d{2})/', $jamPulang, $m)) {
+            $cutoffCarbon = Carbon::createFromFormat('Y-m-d H:i', $today.' '.sprintf('%02d:%02d', (int) $m[1], (int) $m[2]), 'Asia/Jakarta')
+                ->addMinutes($toleransiPulang);
+            $checkoutCutoffLabel = $cutoffCarbon->format('H:i');
+        }
+        $isPastWindow = $cutoffCarbon !== null && $nowWib->greaterThan($cutoffCarbon);
+
+        // Cek kehadiran implisit lintas modul (KBM, Tahfizh, Mutaba'ah) jika belum ada tap masuk gerbang
+        $hasGateCheckIn = (bool) ($gate && $gate->check_in_time);
+        $hasGateCheckOut = (bool) ($gate && $gate->check_out_time);
+        $implicitSource = null;
+        $implicitTime = null;
+
+        if (! $isBoarding && ! $hasGateCheckIn) {
+            // 1. Presensi KBM (LmsPresensi)
+            $kbm = \App\Models\LmsPresensi::query()
+                ->where('siswa_id', $student->id)
+                ->whereDate('tanggal', $today)
+                ->whereRaw("LOWER(COALESCE(status_hadir, '')) IN ('h', 'hadir', 'present', 'terlambat', 'late', 't')")
+                ->orderBy('created_at')
+                ->first();
+            if ($kbm) {
+                $implicitSource = 'KBM';
+                $rawTime = $kbm->arrival_time ?: $kbm->waktu_presensi ?: $kbm->created_at;
+                $implicitTime = $rawTime ? Carbon::parse($rawTime)->timezone('Asia/Jakarta')->format('H:i') : $nowWib->format('H:i');
+            }
+
+            // 2. Setoran Tahfizh (TahfizhDailyLog / TahfizhRecord)
+            if (! $implicitSource) {
+                $tahfizhLog = \App\Models\TahfizhDailyLog::query()
+                    ->where('student_id', $student->id)
+                    ->whereDate('record_date', $today)
+                    ->orderBy('created_at')
+                    ->first();
+                if ($tahfizhLog) {
+                    $implicitSource = 'Tahfizh';
+                    $implicitTime = $tahfizhLog->created_at
+                        ? Carbon::parse($tahfizhLog->created_at)->timezone('Asia/Jakarta')->format('H:i')
+                        : $nowWib->format('H:i');
+                }
+            }
+            if (! $implicitSource) {
+                $tahfizhRec = \App\Models\TahfizhRecord::query()
+                    ->where('student_id', $student->id)
+                    ->whereDate('deposit_date', $today)
+                    ->orderBy('created_at')
+                    ->first();
+                if ($tahfizhRec) {
+                    $implicitSource = 'Tahfizh';
+                    $implicitTime = $tahfizhRec->created_at
+                        ? Carbon::parse($tahfizhRec->created_at)->timezone('Asia/Jakarta')->format('H:i')
+                        : $nowWib->format('H:i');
+                }
+            }
+
+            // 3. Mutaba'ah Yaumiyah / Presensi Ibadah
+            if (! $implicitSource) {
+                $mutabaah = \App\Models\MutabaahDailyHeader::query()
+                    ->where('student_id', $student->id)
+                    ->whereDate('activity_date', $today)
+                    ->orderBy('created_at')
+                    ->first();
+                if ($mutabaah) {
+                    $implicitSource = 'Mutabaah';
+                    $implicitTime = $mutabaah->created_at
+                        ? Carbon::parse($mutabaah->created_at)->timezone('Asia/Jakarta')->format('H:i')
+                        : $nowWib->format('H:i');
+                }
+            }
+            if (! $implicitSource) {
+                $worship = \App\Models\WorshipAttendanceDetail::query()
+                    ->where('student_id', $student->id)
+                    ->whereDate('attended_at', $today)
+                    ->whereRaw("LOWER(COALESCE(attendance_status, '')) IN ('h', 'hadir', 'present', 'terlambat', 'late')")
+                    ->orderBy('attended_at')
+                    ->first();
+                if ($worship) {
+                    $implicitSource = 'Mutabaah';
+                    $implicitTime = $worship->attended_at
+                        ? Carbon::parse($worship->attended_at)->timezone('Asia/Jakarta')->format('H:i')
+                        : $nowWib->format('H:i');
+                }
+            }
+        }
+
+        $hasImplicitCheckIn = $implicitSource !== null;
+        $effectiveHasCheckIn = $hasGateCheckIn || $hasImplicitCheckIn;
+
+        $activeDormPermit = null;
+        $boardingState = null;
+        $canTapIn = false;
+        $canTapOut = false;
+        $lockNotice = null;
+
+        if ($isBoarding) {
+            $activeDormPermit = \App\Models\DormitoryPermit::query()
+                ->where('student_id', $student->id)
+                ->whereIn('status', ['disetujui', 'approved', 'keluar', 'out'])
+                ->whereNull('actual_return_at')
+                ->orderByDesc('created_at')
+                ->first();
+
+            if (! $activeDormPermit) {
+                $boardingState = 'in_dorm';
+                $canTapIn = false;
+                $canTapOut = false;
+                $lockNotice = 'Santri sedang mukim di asrama. Tap Masuk & Tap Pulang tidak aktif kecuali terdapat izin pulang yang disetujui.';
+            } elseif (in_array(strtolower((string) $activeDormPermit->status), ['keluar', 'out'], true) || $activeDormPermit->actual_departure_at !== null) {
+                $boardingState = 'outside_dorm';
+                $canTapIn = true;
+                $canTapOut = false;
+                $lockNotice = 'Santri sedang izin di luar asrama. Gunakan Tap Masuk saat kembali ke asrama.';
+            } else {
+                $boardingState = 'permit_approved';
+                $canTapIn = false;
+                $canTapOut = true;
+                $lockNotice = 'Izin pulang/keluar telah disetujui. Gunakan Tap Pulang saat keluar gerbang asrama.';
+            }
+        } else {
+            if ($isPastWindow) {
+                $canTapIn = false;
+                $canTapOut = false;
+                $lockNotice = $checkoutCutoffLabel
+                    ? "Jam operasional presensi gerbang hari ini telah berakhir (tutup {$checkoutCutoffLabel} WIB). Tap Masuk & Tap Pulang dinonaktifkan."
+                    : 'Jam operasional presensi gerbang hari ini telah berakhir. Tap Masuk & Tap Pulang dinonaktifkan.';
+            } elseif ($hasGateCheckOut) {
+                $canTapIn = false;
+                $canTapOut = false;
+                $lockNotice = 'Presensi masuk dan pulang hari ini sudah selesai tercatat.';
+            } elseif ($effectiveHasCheckIn) {
+                $canTapIn = false;
+                $canTapOut = true;
+                if ($hasImplicitCheckIn) {
+                    $lockNotice = "Siswa sudah tercatat hadir melalui {$implicitSource} ({$implicitTime} WIB). Tap Masuk dinonaktifkan, silakan gunakan Tap Pulang saat pulang.";
+                }
+            } else {
+                $canTapIn = true;
+                $canTapOut = false;
+            }
+        }
+
+        return [
+            'gate' => $gate,
+            'is_boarding' => $isBoarding,
+            'program_type' => $isBoarding ? 'boarding' : 'fullday',
+            'dormitory_permit' => $activeDormPermit,
+            'boarding_state' => $boardingState,
+            'gate_schedule' => [
+                'jam_masuk' => $scheduleConfig['jam_masuk'] ?? '07:15',
+                'jam_pulang' => $jamPulang,
+                'toleransi_pulang_menit' => $toleransiPulang,
+                'checkout_cutoff' => $checkoutCutoffLabel,
+            ],
+            'has_implicit_check_in' => $hasImplicitCheckIn,
+            'implicit_check_in_source' => $implicitSource,
+            'implicit_check_in_time' => $implicitTime,
+            'effective_has_check_in' => $effectiveHasCheckIn,
+            'has_check_out' => $hasGateCheckOut,
+            'is_past_window' => $isPastWindow,
+            'can_tap_in' => $canTapIn,
+            'can_tap_out' => $canTapOut,
+            'lock_notice' => $lockNotice,
+        ];
+    }
+
     public function gateAttendanceToday(Request $request): JsonResponse
     {
         $student = $this->getStudentContext($request);
@@ -2875,46 +3069,59 @@ class StudentParentPortalController extends Controller
         }
 
         $today = today()->toDateString();
-        $gate = Attendance::query()
-            ->where('student_id', $student->id)
-            ->whereDate('attendance_date', $today)
-            ->first();
+        $policy = $this->resolvePortalGatePolicy($student, $today);
+        $gate = $policy['gate'];
 
-        $progType = strtolower(trim((string) (
-            $student->educationUnit?->program_type ??
-            $student->kelas?->unitPendidikan?->program_type ??
-            $student->program_type ??
-            'fullday'
-        )));
-        $isBoarding = $progType === 'boarding' || str_contains(strtolower((string) ($student->kelas?->nama_kelas ?? '')), 'asrama') || str_contains(strtolower((string) ($student->educationUnit?->name ?? '')), 'ponpes');
-
-        $activeDormPermit = null;
-        if ($isBoarding) {
-            $activeDormPermit = \App\Models\DormitoryPermit::query()
-                ->where('student_id', $student->id)
-                ->whereIn('status', ['disetujui', 'keluar'])
-                ->orderByDesc('created_at')
-                ->first();
-        }
-
-        return response()->json([
-            'success' => true,
-            'is_boarding' => $isBoarding,
-            'program_type' => $isBoarding ? 'boarding' : 'fullday',
-            'dormitory_permit' => $activeDormPermit,
-            'data' => $gate ? [
+        $gateData = null;
+        if ($gate) {
+            $gateData = [
                 'id' => $gate->id,
                 'attendance_date' => $gate->attendance_date,
-                'check_in_time' => $gate->check_in_time ? Carbon::parse($gate->check_in_time)->timezone('Asia/Jakarta')->format('H:i') : null,
+                'check_in_time' => $gate->check_in_time
+                    ? Carbon::parse($gate->check_in_time)->timezone('Asia/Jakarta')->format('H:i')
+                    : $policy['implicit_check_in_time'],
                 'check_out_time' => $gate->check_out_time ? Carbon::parse($gate->check_out_time)->timezone('Asia/Jakarta')->format('H:i') : null,
                 'status' => $gate->status,
-                'status_label' => $gate->status_label ?? ucfirst(strtolower($gate->status)),
+                'status_label' => $gate->status_label ?? ucfirst(strtolower((string) $gate->status)),
                 'attendance_method' => $gate->attendance_method,
                 'location' => $gate->location,
                 'latitude' => $gate->latitude,
                 'longitude' => $gate->longitude,
                 'keterangan' => $gate->keterangan,
-            ] : null,
+            ];
+        } elseif ($policy['has_implicit_check_in']) {
+            $gateData = [
+                'id' => null,
+                'attendance_date' => $today,
+                'check_in_time' => $policy['implicit_check_in_time'],
+                'check_out_time' => null,
+                'status' => 'HADIR',
+                'status_label' => 'Hadir ('.$policy['implicit_check_in_source'].')',
+                'attendance_method' => 'IMPLICIT_'.strtoupper((string) $policy['implicit_check_in_source']),
+                'location' => 'Tercatat via '.$policy['implicit_check_in_source'],
+                'latitude' => null,
+                'longitude' => null,
+                'keterangan' => 'Kehadiran otomatis terdeteksi dari '.$policy['implicit_check_in_source'].'.',
+            ];
+        }
+
+        return response()->json([
+            'success' => true,
+            'is_boarding' => $policy['is_boarding'],
+            'program_type' => $policy['program_type'],
+            'boarding_state' => $policy['boarding_state'],
+            'dormitory_permit' => $policy['dormitory_permit'],
+            'gate_schedule' => $policy['gate_schedule'],
+            'has_check_in' => $policy['effective_has_check_in'],
+            'has_check_out' => $policy['has_check_out'],
+            'has_implicit_check_in' => $policy['has_implicit_check_in'],
+            'implicit_check_in_source' => $policy['implicit_check_in_source'],
+            'implicit_check_in_time' => $policy['implicit_check_in_time'],
+            'is_past_window' => $policy['is_past_window'],
+            'can_tap_in' => $policy['can_tap_in'],
+            'can_tap_out' => $policy['can_tap_out'],
+            'lock_notice' => $policy['lock_notice'],
+            'data' => $gateData,
         ]);
     }
 
@@ -2934,14 +3141,37 @@ class StudentParentPortalController extends Controller
         }
 
         $today = today()->toDateString();
-        $existing = Attendance::query()
-            ->where('student_id', $student->id)
-            ->whereDate('attendance_date', $today)
-            ->first();
+        $policy = $this->resolvePortalGatePolicy($student, $today);
 
         $type = $request->input('type', 'auto');
         if ($type === 'auto') {
-            $type = ($existing && $existing->check_in_time && ! $existing->check_out_time) ? 'out' : 'in';
+            if ($policy['can_tap_out'] && ! $policy['can_tap_in']) {
+                $type = 'out';
+            } elseif ($policy['can_tap_in']) {
+                $type = 'in';
+            } else {
+                return response()->json([
+                    'success' => false,
+                    'message' => $policy['lock_notice'] ?: 'Presensi gerbang saat ini tidak tersedia.',
+                    'code' => 'GATE_TAP_LOCKED',
+                ], 422);
+            }
+        }
+
+        if ($type === 'in' && ! $policy['can_tap_in']) {
+            return response()->json([
+                'success' => false,
+                'message' => $policy['lock_notice'] ?: 'Tap Masuk tidak tersedia saat ini.',
+                'code' => 'TAP_IN_LOCKED',
+            ], 422);
+        }
+
+        if ($type === 'out' && ! $policy['can_tap_out']) {
+            return response()->json([
+                'success' => false,
+                'message' => $policy['lock_notice'] ?: 'Tap Pulang tidak tersedia saat ini.',
+                'code' => 'TAP_OUT_LOCKED',
+            ], 422);
         }
 
         $payload = [
@@ -2955,10 +3185,38 @@ class StudentParentPortalController extends Controller
             'notes' => $request->input('notes'),
         ];
 
+        // Jika Fullday sudah hadir implisit (KBM/Tahfizh/Mutabaah) atau Boarding izin pulang belum punya record check_in,
+        // buat catatan check-in otomatis terlebih dahulu agar recordCheckOut tidak gagal CHECKIN_REQUIRED.
+        if ($type === 'out' && (! $policy['gate'] || ! $policy['gate']->check_in_time)) {
+            $implicitSource = $policy['implicit_check_in_source'] ?: ($policy['is_boarding'] ? 'ASRAMA' : 'SISTEM');
+            $seedTime = $policy['implicit_check_in_time'] ?: Carbon::now('Asia/Jakarta')->format('H:i');
+            $this->gateService->recordCheckIn([
+                'student_id' => $student->id,
+                'nis' => $student->nis,
+                'attendance_method' => 'IMPLICIT_'.strtoupper((string) $implicitSource),
+                'attendance_date' => $today,
+                'check_in_time' => $seedTime,
+                'location' => 'Kehadiran tercatat via '.$implicitSource,
+                'notes' => 'Auto check-in dari '.$implicitSource.' sebelum Tap Pulang.',
+            ], $request->user()?->id);
+        }
+
         if ($type === 'in') {
             $result = $this->gateService->recordCheckIn($payload, $request->user()?->id);
+            if ($result['success'] && $policy['is_boarding'] && $policy['dormitory_permit']) {
+                $permit = $policy['dormitory_permit'];
+                $permit->actual_return_at = now();
+                $permit->status = 'kembali';
+                $permit->save();
+            }
         } else {
             $result = $this->gateService->recordCheckOut($payload, $request->user()?->id);
+            if ($result['success'] && $policy['is_boarding'] && $policy['dormitory_permit']) {
+                $permit = $policy['dormitory_permit'];
+                $permit->actual_departure_at = now();
+                $permit->status = 'keluar';
+                $permit->save();
+            }
         }
 
         return response()->json($result, $result['success'] ? 200 : 422);
