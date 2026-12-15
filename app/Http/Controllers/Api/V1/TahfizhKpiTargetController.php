@@ -16,9 +16,34 @@ class TahfizhKpiTargetController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
+        $user = $request->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
         $query = TahfizhKpiTarget::query()->with('educationUnit');
 
-        if ($request->filled('education_unit_id')) {
+        if ($user && ! $accessScope->hasCrossUnitScope($user)) {
+            $allowedUnits = $accessScope->accessibleEducationUnits($user)->get(['id', 'level']);
+            $allowedUnitIds = $allowedUnits->pluck('id')->map(fn ($id) => (string) $id)->all();
+            $allowedLevels = $allowedUnits->pluck('level')->filter()->unique()->values()->all();
+
+            if ($request->filled('education_unit_id') && $request->education_unit_id !== 'all') {
+                abort_unless(
+                    in_array((string) $request->education_unit_id, $allowedUnitIds, true),
+                    403,
+                    'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.'
+                );
+                $query->where('education_unit_id', $request->education_unit_id);
+            } else {
+                $query->where(function ($q) use ($allowedUnitIds, $allowedLevels) {
+                    $q->whereIn('education_unit_id', $allowedUnitIds)
+                        ->orWhere(function ($q2) use ($allowedLevels) {
+                            $q2->whereNull('education_unit_id');
+                            if (! empty($allowedLevels)) {
+                                $q2->whereIn('unit_level', $allowedLevels);
+                            }
+                        });
+                });
+            }
+        } elseif ($request->filled('education_unit_id') && $request->education_unit_id !== 'all') {
             $query->where('education_unit_id', $request->education_unit_id);
         }
 
@@ -88,6 +113,17 @@ class TahfizhKpiTargetController extends Controller
             'description' => 'nullable|string',
             'is_active' => 'boolean',
         ]);
+
+        $user = $request->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        if ($user && ! $accessScope->hasCrossUnitScope($user)) {
+            $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->map(fn ($id) => (string) $id)->all();
+            if (! empty($validated['education_unit_id'])) {
+                abort_unless(in_array((string) $validated['education_unit_id'], $allowedUnitIds, true), 403, 'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.');
+            } else {
+                $validated['education_unit_id'] = $allowedUnitIds[0] ?? null;
+            }
+        }
 
         if (empty($validated['unit_level']) && ! empty($validated['education_unit_id'])) {
             $unit = EducationUnit::find($validated['education_unit_id']);
@@ -178,15 +214,25 @@ class TahfizhKpiTargetController extends Controller
     /**
      * Opsi referensi filter untuk form dan pencarian.
      */
-    public function options(): JsonResponse
+    public function options(Request $request): JsonResponse
     {
-        $units = EducationUnit::where('is_active', true)
-            ->orderBy('name')
-            ->get(['id', 'name', 'code', 'level', 'program_type']);
+        $user = $request->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        $isCrossUnit = $user && $accessScope->hasCrossUnitScope($user);
 
-        $distinctLevels = TahfizhKpiTarget::distinct()->pluck('unit_level')->filter()->values();
-        $fallbackLevels = ['TKIT', 'TAUD', 'SDIT', 'MIT', 'SMPIT', 'SMAIT', 'PONPES', 'MAHAD'];
-        $levels = collect($distinctLevels)->merge($fallbackLevels)->unique()->values();
+        if ($isCrossUnit || ! $user) {
+            $units = EducationUnit::where('is_active', true)
+                ->orderBy('name')
+                ->get(['id', 'name', 'code', 'level', 'program_type']);
+            $distinctLevels = TahfizhKpiTarget::distinct()->pluck('unit_level')->filter()->values();
+            $fallbackLevels = ['TKIT', 'TAUD', 'SDIT', 'MIT', 'SMPIT', 'SMAIT', 'PONPES', 'MAHAD'];
+            $levels = collect($distinctLevels)->merge($fallbackLevels)->unique()->values();
+        } else {
+            $units = $accessScope->accessibleEducationUnits($user)
+                ->orderBy('name')
+                ->get(['id', 'name', 'code', 'level', 'program_type']);
+            $levels = $units->pluck('level')->filter()->unique()->values();
+        }
 
         $grades = ['ALL', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'];
         $programTypes = [

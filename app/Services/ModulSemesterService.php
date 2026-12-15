@@ -36,14 +36,21 @@ class ModulSemesterService
         return $this->modulSemesterRepository->cariBerdasarkanId($id);
     }
 
-    public function dapatkanOpsiMaster(): array
+    public function dapatkanOpsiMaster(?array $allowedUnitIds = null): array
     {
         $tahunAjaran = AcademicYear::where('is_active', true)->orWhereNotNull('id')->get(['id', 'name', 'is_active']);
         $semesters = Semester::get(['id', 'name', 'academic_year_id', 'is_active']);
-        $units = EducationUnit::where('is_active', true)->orWhereNotNull('id')->get(['id', 'name', 'code', 'level']);
-        $kelas = Kelas::where('status', 'Aktif')->get(['id', 'nama_kelas', 'kode_kelas', 'unit_pendidikan_id', 'tahun_ajaran_id', 'semester_id', 'jenjang']);
-        $subjects = Subject::get(['id', 'code', 'name', 'unit_pendidikan_id', 'kelompok_mapel']);
+        $units = EducationUnit::query()
+            ->when($allowedUnitIds !== null, fn ($q) => $q->whereIn('id', $allowedUnitIds))
+            ->get(['id', 'name', 'code', 'level']);
+        $kelas = Kelas::where('status', 'Aktif')
+            ->when($allowedUnitIds !== null, fn ($q) => $q->whereIn('unit_pendidikan_id', $allowedUnitIds))
+            ->get(['id', 'nama_kelas', 'kode_kelas', 'unit_pendidikan_id', 'tahun_ajaran_id', 'semester_id', 'jenjang']);
+        $subjects = Subject::query()
+            ->when($allowedUnitIds !== null, fn ($q) => $q->whereIn('unit_pendidikan_id', $allowedUnitIds))
+            ->get(['id', 'code', 'name', 'unit_pendidikan_id', 'kelompok_mapel']);
         $guru = Employee::with(['unit:id,name,code', 'position:id,name'])
+            ->when($allowedUnitIds !== null, fn ($q) => $q->whereIn('unit_id', $allowedUnitIds))
             ->get(['id', 'nama_lengkap', 'niy', 'nik', 'foto', 'unit_id', 'jabatan_id', 'status_pegawai', 'status', 'email', 'no_hp']);
 
         return [

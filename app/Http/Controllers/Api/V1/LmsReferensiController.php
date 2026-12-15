@@ -22,14 +22,19 @@ class LmsReferensiController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        $this->authorizeView($request->user());
+        $user = $request->user();
+        $this->authorizeView($user);
         $filters = [
             'search' => $request->query('search'),
             'modul_ajar_id' => $request->query('modul_ajar_id'),
             'status' => $request->query('status'),
         ];
-        if ($this->isTeacher($request->user())) {
-            $filters['guru_id'] = $this->teacherEmployeeId($request->user());
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        if ($user && ! $accessScope->hasGlobalScope($user)) {
+            $filters['unit_ids'] = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+        }
+        if ($this->isTeacher($user)) {
+            $filters['guru_id'] = $this->teacherEmployeeId($user);
         }
 
         $perPage = (int) $request->query('per_page', 15);

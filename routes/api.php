@@ -428,31 +428,33 @@ Route::middleware('auth:sanctum')->group(function () {
         });
     }
 
-    // Supervisi Kelas & Pembelajaran (KBM) Divisi Pendidikan
-    Route::apiResource('/divisi/supervisi-kbm', SupervisiKbmController::class);
+    Route::middleware('role:Super Admin|super_admin|Admin|admin|Yayasan|Ketua Yayasan|ketua_yayasan|Pengurus Yayasan|Sekretaris Yayasan|Bendahara Yayasan|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Divisi Kurikulum|Divisi Kesiswaan|Divisi Bahasa|Divisi Program Khusus|Kepala Sekolah|kepala_sekolah|Admin Unit|admin_unit|Waka Kurikulum|waka_kurikulum')->group(function () {
+        // Supervisi Kelas & Pembelajaran (KBM) Divisi Pendidikan
+        Route::apiResource('/divisi/supervisi-kbm', SupervisiKbmController::class);
 
-    // Standarisasi Bank Soal & Kurasi Ujian Bersama Divisi Pendidikan
-    Route::get('/divisi/kurasi-soal-options', [KurasiSoalController::class, 'options']);
-    Route::post('/divisi/kurasi-soal/{id}/approve', [KurasiSoalController::class, 'approve']);
-    Route::apiResource('/divisi/kurasi-soal', KurasiSoalController::class);
+        // Standarisasi Bank Soal & Kurasi Ujian Bersama Divisi Pendidikan
+        Route::get('/divisi/kurasi-soal-options', [KurasiSoalController::class, 'options']);
+        Route::post('/divisi/kurasi-soal/{id}/approve', [KurasiSoalController::class, 'approve']);
+        Route::apiResource('/divisi/kurasi-soal', KurasiSoalController::class);
 
-    // Penjaminan Mutu & Munaqasyah Akbar Tahfizh Divisi Pendidikan
-    Route::get('/divisi/munaqasyah-tahfizh-options', [MunaqasyahTahfizhController::class, 'options']);
-    Route::apiResource('/divisi/munaqasyah-tahfizh', MunaqasyahTahfizhController::class);
+        // Penjaminan Mutu & Munaqasyah Akbar Tahfizh Divisi Pendidikan
+        Route::get('/divisi/munaqasyah-tahfizh-options', [MunaqasyahTahfizhController::class, 'options']);
+        Route::apiResource('/divisi/munaqasyah-tahfizh', MunaqasyahTahfizhController::class);
 
-    // Manajemen Pelatihan Guru & Pemenuhan Jam Pelatihan (JP) Divisi Pendidikan
-    Route::get('/divisi/pelatihan-guru-options', [PelatihanGuruController::class, 'options']);
-    Route::apiResource('/divisi/pelatihan-guru', PelatihanGuruController::class);
+        // Manajemen Pelatihan Guru & Pemenuhan Jam Pelatihan (JP) Divisi Pendidikan
+        Route::get('/divisi/pelatihan-guru-options', [PelatihanGuruController::class, 'options']);
+        Route::apiResource('/divisi/pelatihan-guru', PelatihanGuruController::class);
 
-    // Workflow Review & Catatan Revisi Laporan Bulanan Unit Divisi Pendidikan
-    Route::get('/divisi/revisi-laporan-options', [\App\Http\Controllers\Api\V1\ReviewLaporanBulananController::class, 'options']);
-    Route::post('/divisi/revisi-laporan/{id}/review', [\App\Http\Controllers\Api\V1\ReviewLaporanBulananController::class, 'review']);
-    Route::apiResource('/divisi/revisi-laporan', \App\Http\Controllers\Api\V1\ReviewLaporanBulananController::class);
+        // Workflow Review & Catatan Revisi Laporan Bulanan Unit Divisi Pendidikan
+        Route::get('/divisi/revisi-laporan-options', [\App\Http\Controllers\Api\V1\ReviewLaporanBulananController::class, 'options']);
+        Route::post('/divisi/revisi-laporan/{id}/review', [\App\Http\Controllers\Api\V1\ReviewLaporanBulananController::class, 'review']);
+        Route::apiResource('/divisi/revisi-laporan', \App\Http\Controllers\Api\V1\ReviewLaporanBulananController::class);
 
-    // Radar Kesiapan Akreditasi & Rapor Mutu SNP Unit Divisi Pendidikan
-    Route::get('/divisi/radar-akreditasi-options', [\App\Http\Controllers\Api\V1\RadarAkreditasiController::class, 'options']);
-    Route::post('/divisi/radar-akreditasi/{id}/standar', [\App\Http\Controllers\Api\V1\RadarAkreditasiController::class, 'updateStandar']);
-    Route::apiResource('/divisi/radar-akreditasi', \App\Http\Controllers\Api\V1\RadarAkreditasiController::class);
+        // Radar Kesiapan Akreditasi & Rapor Mutu SNP Unit Divisi Pendidikan
+        Route::get('/divisi/radar-akreditasi-options', [\App\Http\Controllers\Api\V1\RadarAkreditasiController::class, 'options']);
+        Route::post('/divisi/radar-akreditasi/{id}/standar', [\App\Http\Controllers\Api\V1\RadarAkreditasiController::class, 'updateStandar']);
+        Route::apiResource('/divisi/radar-akreditasi', \App\Http\Controllers\Api\V1\RadarAkreditasiController::class);
+    });
 
     // Bank Kosakata & Setoran Pembiasaan Bahasa (Arab & Inggris)
     Route::get('/vocabulary/banks', [VocabularyController::class, 'index']);
@@ -536,7 +538,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/employees/import-template', [EmployeeController::class, 'template'])
         ->middleware('permission:employee.view|employee.view_all|sistem.master_data');
     Route::get('/employees', [EmployeeController::class, 'index'])
-        ->middleware('permission:employee.view|employee.view_all|foundation.employee.view|sistem.master_data');
+        ->middleware('permission:employee.view|employee.view_all|foundation.employee.view|sistem.master_data|attendance_permission.view|lesson_attendance.view|teacher.attendance.view');
     Route::get('/employees/{employee}', [EmployeeController::class, 'show'])
         ->middleware('permission:employee.view|employee.view_all|foundation.employee.view|sistem.master_data');
 
@@ -565,14 +567,16 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware('permission:student.create|student.update|student.edit|academic.manage|sistem.master_data');
     Route::post('/students/{student}/portal-gate-override', [StudentController::class, 'portalGateOverride'])
         ->middleware('permission:student.update|student.edit|academic.manage|sistem.master_data');
-    Route::apiResource('students', StudentController::class)->only(['index', 'show'])
+    Route::get('/students', [StudentController::class, 'index'])
+        ->middleware('permission:student.view|student.view_all|kesiswaan.data_lengkap_siswa|foundation.student.view|sistem.master_data|attendance_permission.view|lesson_attendance.view|worship_attendance.view|teacher.attendance.view');
+    Route::get('/students/{student}', [StudentController::class, 'show'])
         ->middleware('permission:student.view|student.view_all|kesiswaan.data_lengkap_siswa|foundation.student.view|sistem.master_data');
     Route::apiResource('students', StudentController::class)->only(['store'])
         ->middleware('permission:student.create|sistem.master_data');
     Route::apiResource('students', StudentController::class)->only(['update'])
         ->middleware('permission:student.update|student.edit|academic.manage|sistem.master_data');
     Route::apiResource('students', StudentController::class)->only(['destroy'])
-        ->middleware('permission:student.delete|sistem.master_data|kesiswaan.data_lengkap_siswa');
+        ->middleware('permission:student.delete|sistem.master_data');
 
     // Student Statuses CRUD & Dropdown (SSOT Master Data Status Siswa)
     Route::get('/student-statuses/dropdown', [StudentStatusController::class, 'dropdown']);
@@ -1044,7 +1048,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/mutabaah', fn () => app(FeaturePlaceholderController::class)('mutabaah'));
     Route::get('/materials', fn () => app(FeaturePlaceholderController::class)('materials'));
     Route::get('/assignments', fn () => app(FeaturePlaceholderController::class)('assignments'));
-    Route::middleware('role:Super Admin|super_admin|Admin|admin|Yayasan|Ketua Yayasan|Pengurus Yayasan|Sekretaris Yayasan|Bendahara Yayasan|ketua_yayasan|pengurus_yayasan|sekretaris_yayasan|bendahara_yayasan|Kepala Sekolah|kepala_sekolah|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Waka Kesiswaan|waka_kesiswaan|Tata Usaha|TU|tu|tata_usaha|Operator|operator')->group(function () {
+    Route::middleware('role:Super Admin|super_admin|Admin|admin|Admin Unit|admin_unit|Yayasan|Ketua Yayasan|Pengurus Yayasan|Sekretaris Yayasan|Bendahara Yayasan|ketua_yayasan|pengurus_yayasan|sekretaris_yayasan|bendahara_yayasan|Kepala Sekolah|kepala_sekolah|Divisi Pendidikan|divisi_pendidikan|Kepala Bidang Pendidikan|Waka Kesiswaan|waka_kesiswaan|Tata Usaha|TU|tu|tata_usaha|Operator|operator')->group(function () {
         Route::get('/alumni/export', [AlumniController::class, 'export']);
         Route::get('/alumni/import-template', [AlumniController::class, 'template']);
         Route::post('/alumni/import', [AlumniController::class, 'import']);
@@ -1546,7 +1550,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
         // Unified Chat Alias Routes (/api/chat/*)
         // Role-scoped: portal (Orang Tua/Siswa) + seluruh role staf sekolah.
-        $staffChatRoles = 'Guru|Guru Mata Pelajaran|Guru PAI|Pembimbing|Wali Kelas|Guru Tahfizh|Musyrif|Musyrifah|Musyrif / Musyrifah|Guru BK|Kepala Sekolah|Tata Usaha|TU|Operator|Divisi Pendidikan|Waka Kurikulum|Waka Kesiswaan|Wakil Kepala Sekolah|Admin|Super Admin|Pengurus Yayasan|Ketua Yayasan|Sekretaris Yayasan|Bendahara Yayasan|Kepala Bidang Pendidikan|Divisi Kurikulum|Divisi Kesiswaan|Divisi Bahasa|Divisi Program Khusus|Wakil Kurikulum|Wakil Kesiswaan|super_admin|Yayasan|ketua_yayasan|sekretaris_yayasan|bendahara_yayasan|pengurus_yayasan|kepala_sekolah|kepsek|divisi_pendidikan|tata_usaha|tu|guru|guru_mata_pelajaran|walas|wali_kelas|guru_tahfizh|guru_bk|operator|musyrif';
+        $staffChatRoles = 'Guru|Guru Mata Pelajaran|Guru PAI|Pembimbing|Wali Kelas|Guru Tahfizh|Musyrif|Musyrifah|Musyrif / Musyrifah|Guru BK|Kepala Sekolah|Admin Unit|admin_unit|Tata Usaha|TU|Operator|Divisi Pendidikan|Waka Kurikulum|Waka Kesiswaan|Wakil Kepala Sekolah|Wakil Humas dan Program Khusus|Admin|Super Admin|Pengurus Yayasan|Ketua Yayasan|Sekretaris Yayasan|Bendahara Yayasan|Kepala Bidang Pendidikan|Divisi Kurikulum|Divisi Kesiswaan|Divisi Bahasa|Divisi Program Khusus|Wakil Kurikulum|Wakil Kesiswaan|super_admin|Yayasan|ketua_yayasan|sekretaris_yayasan|bendahara_yayasan|pengurus_yayasan|kepala_sekolah|kepsek|divisi_pendidikan|tata_usaha|tu|guru|guru_mata_pelajaran|walas|wali_kelas|guru_tahfizh|guru_bk|operator|musyrif';
         Route::prefix('chat')->middleware('role:Orang Tua|Siswa|Alumni|' . $staffChatRoles)->group(function () use ($staffChatRoles) {
             Route::get('/capabilities', [EmployeeChatController::class, 'getCapabilities']);
             Route::post('/presence', [EmployeeChatController::class, 'updatePresence']);
@@ -1769,7 +1773,7 @@ Route::prefix('koperasi')->group(function () {
 Route::prefix('wallet-governance')
     ->middleware([
         'auth:sanctum',
-        'role:Super Admin|super_admin|Admin|admin|Yayasan|yayasan|Kepala Sekolah|kepala_sekolah|Tata Usaha|tata_usaha|Operator|operator|Wali Kelas|wali_kelas|Guru|guru',
+        'role:Super Admin|super_admin|Admin|admin|Admin Unit|admin_unit|Yayasan|yayasan|Kepala Sekolah|kepala_sekolah|Tata Usaha|tata_usaha|Operator|operator|Wali Kelas|wali_kelas|Guru|guru',
     ])
     ->group(function () {
     Route::get('/unit-settings', [WalletGovernanceController::class, 'unitSettings']);

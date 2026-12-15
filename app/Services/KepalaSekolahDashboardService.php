@@ -472,11 +472,16 @@ class KepalaSekolahDashboardService
                     $q->where('is_active', true)->orWhereNull('is_active');
                 });
 
+            $unitScopeFn = function ($q) use ($targetUnitId) {
+                $q->whereHas('kelas', fn ($kq) => $kq->where('unit_pendidikan_id', $targetUnitId))
+                    ->orWhere(function ($q2) use ($targetUnitId) {
+                        $q2->whereNull('kelas_id')
+                            ->whereHas('employee', fn ($eq) => $eq->where('unit_id', $targetUnitId));
+                    });
+            };
+
             if ($targetUnitId) {
-                $schedQuery->where(function ($q) use ($targetUnitId) {
-                    $q->whereHas('employee', fn ($eq) => $eq->where('unit_id', $targetUnitId))
-                      ->orWhereHas('kelas', fn ($kq) => $kq->where('unit_pendidikan_id', $targetUnitId));
-                });
+                $schedQuery->where($unitScopeFn);
             }
 
             if (!empty($filters['day_of_week']) && $filters['day_of_week'] !== 'all') {
@@ -489,7 +494,7 @@ class KepalaSekolahDashboardService
                 // Jika hari referensi belum memiliki jadwal atau hari libur, ambil jadwal reguler aktif unit tersebut
                 $activeDay = \App\Models\ClassSchedule::query()
                     ->where(fn ($q) => $q->where('is_active', true)->orWhereNull('is_active'))
-                    ->when($targetUnitId, fn ($q) => $q->where(fn ($sub) => $sub->whereHas('employee', fn ($eq) => $eq->where('unit_id', $targetUnitId))->orWhereHas('kelas', fn ($kq) => $kq->where('unit_pendidikan_id', $targetUnitId))))
+                    ->when($targetUnitId, fn ($q) => $q->where($unitScopeFn))
                     ->min('day_of_week');
 
                 if ($activeDay) {
@@ -497,7 +502,7 @@ class KepalaSekolahDashboardService
                         ->with(['subject', 'kelas.unitPendidikan', 'employee.user'])
                         ->where(fn ($q) => $q->where('is_active', true)->orWhereNull('is_active'))
                         ->where('day_of_week', $activeDay)
-                        ->when($targetUnitId, fn ($q) => $q->where(fn ($sub) => $sub->whereHas('employee', fn ($eq) => $eq->where('unit_id', $targetUnitId))->orWhereHas('kelas', fn ($kq) => $kq->where('unit_pendidikan_id', $targetUnitId))))
+                        ->when($targetUnitId, fn ($q) => $q->where($unitScopeFn))
                         ->orderBy('time_start')
                         ->limit(30)
                         ->get();

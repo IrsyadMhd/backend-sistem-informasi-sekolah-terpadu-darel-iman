@@ -19,6 +19,8 @@ class ModulSemesterController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        $user = $request->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
         $filters = [
             'search' => $request->query('search'),
             'tahun_ajaran_id' => $request->query('tahun_ajaran_id'),
@@ -29,6 +31,19 @@ class ModulSemesterController extends Controller
             'status' => $request->query('status'),
             'dengan_sampah' => $request->query('dengan_sampah'),
         ];
+
+        if ($user && ! $accessScope->hasGlobalScope($user)) {
+            $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+            if (! empty($filters['unit_pendidikan_id'])) {
+                abort_unless(
+                    in_array((string) $filters['unit_pendidikan_id'], array_map('strval', $allowedUnitIds), true),
+                    403,
+                    'Akses ditolak: Unit pendidikan di luar cakupan wewenang Anda.'
+                );
+            } else {
+                $filters['unit_ids'] = $allowedUnitIds;
+            }
+        }
 
         $perPage = (int) $request->query('per_page', 15);
         $orderBy = (string) $request->query('order_by', 'created_at');
@@ -54,7 +69,13 @@ class ModulSemesterController extends Controller
 
     public function options(): JsonResponse
     {
-        $options = $this->modulSemesterService->dapatkanOpsiMaster();
+        $user = request()->user();
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        $allowedUnitIds = ($user && ! $accessScope->hasGlobalScope($user))
+            ? $accessScope->accessibleEducationUnits($user)->pluck('id')->all()
+            : null;
+
+        $options = $this->modulSemesterService->dapatkanOpsiMaster($allowedUnitIds);
 
         return response()->json([
             'status' => 'success',
@@ -75,7 +96,9 @@ class ModulSemesterController extends Controller
 
     public function store(SimpanModulSemesterRequest $request): JsonResponse
     {
-        $modul = $this->modulSemesterService->simpan($request->validated());
+        $validated = $request->validated();
+        $this->assertCanAccessUnit($request->user(), $validated['unit_pendidikan_id'] ?? null);
+        $modul = $this->modulSemesterService->simpan($validated);
 
         return response()->json([
             'status' => 'success',
@@ -95,6 +118,8 @@ class ModulSemesterController extends Controller
             ], Response::HTTP_NOT_FOUND);
         }
 
+        $this->assertCanAccessUnit(request()->user(), $modul->unit_pendidikan_id ?? null);
+
         return response()->json([
             'status' => 'success',
             'message' => 'Detail Master Modul Semester berhasil ditemukan.',
@@ -104,7 +129,15 @@ class ModulSemesterController extends Controller
 
     public function update(UbahModulSemesterRequest $request, string $id): JsonResponse
     {
-        $modul = $this->modulSemesterService->ubah($id, $request->validated());
+        $existing = $this->modulSemesterService->cariBerdasarkanId($id);
+        if ($existing) {
+            $this->assertCanAccessUnit($request->user(), $existing->unit_pendidikan_id ?? null);
+        }
+        $validated = $request->validated();
+        if (! empty($validated['unit_pendidikan_id'])) {
+            $this->assertCanAccessUnit($request->user(), $validated['unit_pendidikan_id']);
+        }
+        $modul = $this->modulSemesterService->ubah($id, $validated);
 
         return response()->json([
             'status' => 'success',
@@ -115,6 +148,10 @@ class ModulSemesterController extends Controller
 
     public function destroy(string $id): JsonResponse
     {
+        $existing = $this->modulSemesterService->cariBerdasarkanId($id);
+        if ($existing) {
+            $this->assertCanAccessUnit(request()->user(), $existing->unit_pendidikan_id ?? null);
+        }
         $berhasil = $this->modulSemesterService->hapus($id);
 
         if (! $berhasil) {
@@ -160,6 +197,10 @@ class ModulSemesterController extends Controller
 
     public function toggleStatus(Request $request, string $id): JsonResponse
     {
+        $existing = $this->modulSemesterService->cariBerdasarkanId($id);
+        if ($existing) {
+            $this->assertCanAccessUnit($request->user(), $existing->unit_pendidikan_id ?? null);
+        }
         $status = $request->input('status', 'Aktif');
         $modul = $this->modulSemesterService->gantiStatus($id, $status);
 
@@ -168,5 +209,22 @@ class ModulSemesterController extends Controller
             'message' => "Status Modul Semester berhasil diubah menjadi {$status}.",
             'data' => new ModulSemesterResource($modul),
         ]);
+    }
+
+    private function assertCanAccessUnit(?\App\Models\User $user, ?string $unitId): void
+    {
+        if (! $user || ! $unitId) {
+            return;
+        }
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        if ($accessScope->hasGlobalScope($user)) {
+            return;
+        }
+        $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+        abort_unless(
+            in_array((string) $unitId, array_map('strval', $allowedUnitIds), true),
+            403,
+            'Akses ditolak: Modul Semester berada di luar cakupan unit pendidikan Anda.'
+        );
     }
 }

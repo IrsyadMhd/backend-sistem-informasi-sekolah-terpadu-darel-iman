@@ -140,8 +140,11 @@ class KbmLiveStatusService
 
         if (! empty($unitIds)) {
             $schedQuery->where(function ($q) use ($unitIds) {
-                $q->whereHas('employee', fn ($eq) => $eq->whereIn('unit_id', $unitIds))
-                    ->orWhereHas('kelas', fn ($kq) => $kq->whereIn('unit_pendidikan_id', $unitIds));
+                $q->whereHas('kelas', fn ($kq) => $kq->whereIn('unit_pendidikan_id', $unitIds))
+                    ->orWhere(function ($q2) use ($unitIds) {
+                        $q2->whereNull('kelas_id')
+                            ->whereHas('employee', fn ($eq) => $eq->whereIn('unit_id', $unitIds));
+                    });
             });
         }
 

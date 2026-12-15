@@ -1231,6 +1231,19 @@ class TeacherPortalController extends Controller
             ->with(['subject', 'modulAjar.kelas'])
             ->whereIn('guru_id', $ownerIds);
 
+        // Enforce strict education unit isolation so cross-unit seeded/shared teacher records never leak
+        $user = $request->user();
+        if ($user && ! $this->accessScope->hasGlobalScope($user)) {
+            $allowedUnitIds = $this->accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+            $query->where(function (Builder $unitQuery) use ($allowedUnitIds) {
+                $unitQuery->whereHas('modulAjar', fn (Builder $m) => $m->whereIn('unit_pendidikan_id', $allowedUnitIds))
+                    ->orWhere(function (Builder $standalone) use ($allowedUnitIds) {
+                        $standalone->whereNull('modul_ajar_id')
+                            ->whereHas('subject', fn (Builder $s) => $s->whereIn('unit_pendidikan_id', $allowedUnitIds));
+                    });
+            });
+        }
+
         if ($classId && $classId !== 'all') {
             $modulIds = LmsModulAjar::query()
                 ->where(function ($q) use ($classId) {
