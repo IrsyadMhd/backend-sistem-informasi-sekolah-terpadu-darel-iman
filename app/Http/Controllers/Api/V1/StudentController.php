@@ -269,6 +269,7 @@ class StudentController extends Controller
         $includeList = $request->boolean('with_list', true);
         $daftarSiswa = $includeList
             ? \Illuminate\Support\Facades\DB::table('students')
+                ->whereNull('students.deleted_at')
                 ->leftJoin('education_units', 'students.unit_id', '=', 'education_units.id')
                 ->leftJoin('tbl_kelas', 'students.kelas_id', '=', 'tbl_kelas.id')
                 ->when(! empty($effectiveUnitId), fn ($q) => $q->where('students.unit_id', $effectiveUnitId))

@@ -1490,6 +1490,7 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('/children/{studentId}/tahfizh-achievement', [ParentWorshipInputController::class, 'tahfizhSummary'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent', 'child.portal.gate']);
             Route::get('/student-notes', [StudentParentPortalController::class, 'studentNotes'])->middleware('child.portal.gate');
             Route::post('/student-notes/{id}/sign', [StudentParentPortalController::class, 'signStudentNote'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent', 'child.portal.gate']);
+            Route::get('/discipline', [StudentParentPortalController::class, 'disciplineSummary'])->middleware('child.portal.gate');
             Route::get('/discipline-summary', [StudentParentPortalController::class, 'disciplineSummary'])->middleware('child.portal.gate');
             Route::get('/children/{studentId}/discipline-summary', [StudentParentPortalController::class, 'disciplineSummary'])->middleware('child.portal.gate');
             Route::get('/achievements', [StudentParentPortalController::class, 'achievements'])->middleware('child.portal.gate');
