@@ -332,10 +332,10 @@ class LmsPenilaianController extends Controller
             $namaSiswa = trim($row[1] ?? '');
             $namaMapel = trim($row[2] ?? '');
             $namaKelas = trim($row[3] ?? '');
-            $scoreAssign = (float) ($row[4] ?? 80);
-            $scoreQuiz = (float) ($row[5] ?? 80);
-            $scoreMid = (float) ($row[6] ?? 80);
-            $scoreFinal = (float) ($row[7] ?? 80);
+            $scoreAssign = (float) ($row[4] ?? 0);
+            $scoreQuiz = (float) ($row[5] ?? 0);
+            $scoreMid = (float) ($row[6] ?? 0);
+            $scoreFinal = (float) ($row[7] ?? 0);
 
             $finalScore = round(($scoreAssign * 0.2) + ($scoreQuiz * 0.25) + ($scoreMid * 0.25) + ($scoreFinal * 0.3), 1);
             $gradeLetter = $finalScore >= 85 ? 'A' : ($finalScore >= 75 ? 'B' : ($finalScore >= 60 ? 'C' : 'D'));

@@ -1088,7 +1088,7 @@ class MusyrifModuleController extends Controller
                         'id' => $exam->id,
                         'santri' => $exam->student?->full_name ?? 'Santri',
                         'jenis' => $exam->exam_type ? "Tasmi' {$exam->exam_type}" : "Tasmi' Juz {$exam->juz_number}",
-                        'nilai' => $exam->final_score ?? 90,
+                        'nilai' => $exam->final_score ?? 0,
                         'penguji' => 'Musyrif Penguji',
                     ];
                 });

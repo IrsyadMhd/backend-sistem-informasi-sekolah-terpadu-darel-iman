@@ -1149,7 +1149,7 @@ class DisciplineManagementController extends Controller
         $executiveSummary = [
             'report_title' => 'Laporan Eksekutif Supervisi Ketertiban & Mutu Adab Santri',
             'audience' => 'Pengurus Yayasan & Badan Pembina Pesantren',
-            'period' => $activeYear?->name ?? 'Tahun Ajaran 2026/2027',
+            'period' => $activeYear?->name ?? 'Tahun Ajaran ' . now()->year . '/' . (now()->year + 1),
             'generated_at' => now()->translatedFormat('d F Y, H:i') . ' WIB',
             'selected_unit' => $unitClassScope,
             'selected_class' => $selectedClassModel ? ($selectedClassModel->nama_kelas ?? $selectedClassModel->kode_kelas) : 'Semua Kelas / Rombel',

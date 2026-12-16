@@ -296,6 +296,18 @@ class StudentReportService
     {
         $s = Student::with(['educationUnit', 'kelas.waliKelas', 'parent'])->findOrFail($id);
 
+        $attendanceCounts = $s->attendances()
+            ->selectRaw('LOWER(status) as st, COUNT(*) as cnt')
+            ->groupBy('st')
+            ->pluck('cnt', 'st');
+
+        $hadirCount = (int) (($attendanceCounts['hadir'] ?? 0) + ($attendanceCounts['present'] ?? 0) + ($attendanceCounts['terlambat'] ?? 0) + ($attendanceCounts['late'] ?? 0));
+        $sakitCount = (int) (($attendanceCounts['sakit'] ?? 0) + ($attendanceCounts['sick'] ?? 0));
+        $izinCount = (int) (($attendanceCounts['izin'] ?? 0) + ($attendanceCounts['excused'] ?? 0) + ($attendanceCounts['permission'] ?? 0));
+        $alpaCount = (int) (($attendanceCounts['alpa'] ?? 0) + ($attendanceCounts['alpha'] ?? 0) + ($attendanceCounts['absent'] ?? 0));
+        $totalAtt = $hadirCount + $sakitCount + $izinCount + $alpaCount;
+        $persentaseAtt = $totalAtt > 0 ? round(($hadirCount / $totalAtt) * 100, 1) . '%' : '0%';
+
         return [
             'biodata' => [
                 'id' => $s->id,
@@ -323,11 +335,11 @@ class StudentReportService
                 'pekerjaan_ayah' => $s->parent->father_job ?? '-',
             ],
             'kehadiran' => [
-                'persentase' => '96.5%',
-                'hadir' => 142,
-                'sakit' => 2,
-                'izin' => 1,
-                'alpa' => 0,
+                'persentase' => $persentaseAtt,
+                'hadir' => $hadirCount,
+                'sakit' => $sakitCount,
+                'izin' => $izinCount,
+                'alpa' => $alpaCount,
             ],
             'riwayat_status' => [
                 ['tanggal' => $s->created_at ? $s->created_at->format('d M Y') : '-', 'status' => 'Terdaftar', 'catatan' => 'Pendaftaran Siswa Baru'],

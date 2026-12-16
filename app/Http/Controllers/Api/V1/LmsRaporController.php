@@ -365,9 +365,9 @@ class LmsRaporController extends Controller
             $namaSiswa = trim($row[1] ?? '');
             $namaKelas = trim($row[2] ?? '');
             $namaSemester = trim($row[3] ?? '');
-            $rataRata = (float) ($row[4] ?? 80);
+            $rataRata = (float) ($row[4] ?? 0);
             $peringkat = (int) ($row[5] ?? ($importedCount + 1));
-            $hadir = (int) ($row[6] ?? 100);
+            $hadir = (int) ($row[6] ?? 0);
             $izin = (int) ($row[7] ?? 0);
             $sakit = (int) ($row[8] ?? 0);
             $alpha = (int) ($row[9] ?? 0);
