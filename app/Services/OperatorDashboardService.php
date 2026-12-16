@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\AcademicYear;
+use App\Models\EducationUnit;
 use App\Models\Employee;
 use App\Models\Kelas;
 use App\Models\Semester;
@@ -20,20 +21,23 @@ class OperatorDashboardService
         // Operator melekat pada unit via data Employee; bila ada unit, scope data ke unit tsb.
         $employee = Employee::where('user_id', $user->id)->first();
         $unitId = $employee ? $employee->unit_id : null;
+        $unit = $unitId ? EducationUnit::find($unitId) : null;
 
         $studentQuery = Student::query();
-        $employeeQuery = Employee::query();
         $userQuery = User::query()->where('is_active', true);
         $classQuery = Kelas::query()->where('status', 'Aktif');
         if ($unitId) {
             $studentQuery->where('unit_id', $unitId);
-            $employeeQuery->where('unit_id', $unitId);
             $userQuery->whereHas('employee', fn ($query) => $query->where('unit_id', $unitId));
             $classQuery->where('unit_pendidikan_id', $unitId);
         }
 
         $totalSiswa = (clone $studentQuery)->where('is_active', true)->count();
-        $totalPegawai = $employeeQuery->count();
+        $empStats = app(EmployeeService::class)->getDashboardStats([
+            'unit_id' => $unitId ?: null,
+            'exclude_restricted_roles' => true,
+        ]);
+        $totalPegawai = (int) ($empStats['total_pegawai'] ?? 0);
         $totalUsers = $userQuery->count();
         $totalKelasAktif = $classQuery->count();
 
@@ -47,6 +51,12 @@ class OperatorDashboardService
         return [
             'context' => [
                 'role' => 'Operator Sekolah',
+                'unit' => $unit ? [
+                    'id' => $unit->id,
+                    'name' => $unit->name,
+                    'nama' => $unit->name,
+                    'code' => $unit->code,
+                ] : null,
                 'tahun_ajaran' => $activeAcademicYear ? ['id' => $activeAcademicYear->id, 'nama' => $activeAcademicYear->name ?? $activeAcademicYear->year_name ?? $activeAcademicYear->nama] : null,
                 'semester' => $activeSemester ? ['id' => $activeSemester->id, 'nama' => $activeSemester->name ?? $activeSemester->nama] : null,
             ],

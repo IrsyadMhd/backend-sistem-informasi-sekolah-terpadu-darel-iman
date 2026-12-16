@@ -819,13 +819,14 @@ class DisciplineManagementController extends Controller
         $unit = EducationUnit::find($unitId);
         $activeYear = AcademicYear::where('is_active', true)->first();
 
-        // 1. Total Siswa di Unit
-        $totalStudents = Student::where('unit_id', $unitId)->count();
+        // 1. Total Siswa Aktif di Unit
+        $totalStudents = Student::where('unit_id', $unitId)->where('is_active', true)->count();
 
-        // 2. Akumulasi Poin Pelanggaran Berjalan per Siswa
+        // 2. Akumulasi Poin Pelanggaran Berjalan per Siswa Aktif
         $pointsGrouped = DB::table('student_point_transactions')
             ->join('students', 'student_point_transactions.student_id', '=', 'students.id')
             ->where('students.unit_id', $unitId)
+            ->where('students.is_active', true)
             ->when($activeYear, fn ($q) => $q->where('student_point_transactions.academic_year_id', $activeYear->id))
             ->groupBy('students.id')
             ->select('students.id', DB::raw('SUM(student_point_transactions.points) as total_points'))
@@ -919,6 +920,7 @@ class DisciplineManagementController extends Controller
                     'low_risk_count' => $lowRiskCount,
                     'medium_risk_count' => $mediumRiskCount,
                     'high_risk_count' => $highRiskCount,
+                    'critical_students_count' => $highRiskCount,
                     'total_sp_count' => $warningLetters->count(),
                     'total_violation_points' => $totalViolationPoints,
                 ],

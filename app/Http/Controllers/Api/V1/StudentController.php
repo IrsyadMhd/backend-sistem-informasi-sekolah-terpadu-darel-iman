@@ -82,7 +82,48 @@ class StudentController extends Controller
             return $studentItem;
         });
 
-        return response()->json($data);
+        $summaryQuery = Student::query()
+            ->when(! ($canAccessAllUnits && empty($requestedUnitId)), function ($q) use ($effectiveUnitId) {
+                if ($effectiveUnitId) {
+                    if (\Illuminate\Support\Str::isUuid($effectiveUnitId)) {
+                        $q->where('unit_id', $effectiveUnitId);
+                    } else {
+                        $resolvedId = \App\Models\EducationUnit::where('name', $effectiveUnitId)
+                            ->orWhere('code', $effectiveUnitId)
+                            ->value('id');
+                        if ($resolvedId) {
+                            $q->where('unit_id', $resolvedId);
+                        }
+                    }
+                } else {
+                    $q->whereRaw('1 = 0');
+                }
+            })
+            ->when($requestedStatus, function ($q) use ($requestedStatus) {
+                $st = strtolower(trim((string) $requestedStatus));
+                if ($st === 'aktif') {
+                    $q->where('is_active', true);
+                } elseif ($st === 'nonaktif') {
+                    $q->where('is_active', false);
+                }
+            });
+
+        $summaryRow = (clone $summaryQuery)->toBase()->selectRaw("
+            COUNT(*) as total_students,
+            SUM(CASE WHEN gender IN ('male', 'L') THEN 1 ELSE 0 END) as total_male,
+            SUM(CASE WHEN gender IN ('female', 'P') THEN 1 ELSE 0 END) as total_female,
+            SUM(CASE WHEN is_active = true THEN 1 ELSE 0 END) as total_active
+        ")->first();
+
+        $payload = $data->toArray();
+        $payload['summary'] = [
+            'total' => (int) ($summaryRow->total_students ?? $data->total()),
+            'male' => (int) ($summaryRow->total_male ?? 0),
+            'female' => (int) ($summaryRow->total_female ?? 0),
+            'active' => (int) ($summaryRow->total_active ?? 0),
+        ];
+
+        return response()->json($payload);
     }
 
     public function store(StoreStudentRequest $request): JsonResponse

@@ -512,12 +512,13 @@ class KepalaSekolahDashboardService
             if ($schedList->isNotEmpty()) {
                 $sIds = $schedList->pluck('id');
                 $empIds = $schedList->pluck('employee_id')->filter()->unique()->values();
-                $dateStr = $refCarbon->toDateString();
-                $isTodayRef = $dateStr === now()->toDateString();
+                $todayCarbon = now();
+                $todayDateStr = $todayCarbon->toDateString();
+                $todayIso = (int) $todayCarbon->dayOfWeekIso;
 
                 $attMap = Schema::hasTable('teaching_attendances')
                     ? \App\Models\TeachingAttendance::whereIn('schedule_id', $sIds)
-                        ->whereDate('attendance_date', $dateStr)
+                        ->whereDate('attendance_date', $todayDateStr)
                         ->get()
                         ->keyBy('schedule_id')
                     : collect();
@@ -525,14 +526,14 @@ class KepalaSekolahDashboardService
                 $sessMap = Schema::hasTable('lesson_attendance_sessions')
                     ? \App\Models\LessonAttendanceSession::with('substituteEmployee.user')
                         ->whereIn('schedule_id', $sIds)
-                        ->whereDate('attendance_date', $dateStr)
+                        ->whereDate('attendance_date', $todayDateStr)
                         ->get()
                         ->keyBy('schedule_id')
                     : collect();
 
                 $gateMap = ($empIds->isNotEmpty() && Schema::hasTable('attendances'))
                     ? \App\Models\Attendance::whereIn('employee_id', $empIds)
-                        ->whereDate('attendance_date', $dateStr)
+                        ->whereDate('attendance_date', $todayDateStr)
                         ->whereIn('status', ['hadir', 'Hadir', 'terlambat', 'Terlambat', 'tepat_waktu'])
                         ->pluck('employee_id')
                         ->flip()
@@ -540,12 +541,14 @@ class KepalaSekolahDashboardService
 
                 $kbmLiveService = app(\App\Services\KbmLiveStatusService::class);
 
-                $todaySessions = $schedList->map(function ($sch) use ($attMap, $sessMap, $gateMap, $refCarbon, $timeNow, $isTodayRef, $kbmLiveService) {
-                    $att = $attMap->get($sch->id);
-                    $sess = $sessMap->get($sch->id);
-                    $gateCheckedIn = $sch->employee_id ? $gateMap->has($sch->employee_id) : false;
+                $todaySessions = $schedList->map(function ($sch) use ($attMap, $sessMap, $gateMap, $todayCarbon, $todayIso, $timeNow, $kbmLiveService) {
+                    $dayNum = (int) ($sch->day_of_week ?? 1);
+                    $isTodaySchedule = ($dayNum === $todayIso);
+                    $att = $isTodaySchedule ? $attMap->get($sch->id) : null;
+                    $sess = $isTodaySchedule ? $sessMap->get($sch->id) : null;
+                    $gateCheckedIn = ($isTodaySchedule && $sch->employee_id) ? $gateMap->has($sch->employee_id) : false;
 
-                    $eval = $kbmLiveService->evaluateScheduleStatus($sch, $att, $sess, $gateCheckedIn, $refCarbon, $timeNow, $isTodayRef);
+                    $eval = $kbmLiveService->evaluateScheduleStatus($sch, $att, $sess, $gateCheckedIn, $todayCarbon, $timeNow, $isTodaySchedule);
 
                     $subjectName = $sch->subject?->name ?? $sch->subject?->nama_mapel ?? 'Mata Pelajaran';
                     $teacherName = $sch->employee?->nama_lengkap ?? $sch->employee?->user?->name ?? 'Guru Pengampu';
@@ -668,7 +671,7 @@ class KepalaSekolahDashboardService
                 });
             }
 
-            $empList = $empQuery->with(['user', 'position', 'educationUnit'])->get();
+            $empList = $empQuery->with(['user.roles', 'position', 'educationUnit', 'teacher', 'teachings'])->get();
 
             if ($empList->isNotEmpty()) {
                 $userIds = $empList->pluck('user_id')->filter()->unique();
@@ -697,7 +700,14 @@ class KepalaSekolahDashboardService
 
                 $onlineUsers = $empList->map(function ($emp) use ($unitNama, $recentTokens, $recentLogins, $now, $onlineThreshold, $user) {
                     $uName = $emp->nama_lengkap ?? $emp->full_name ?? $emp->name ?? $emp->user?->name ?? 'Pegawai';
-                    $posName = $emp->position?->name ?? $emp->status_pegawai ?? 'Pegawai / Guru';
+                    $isGuru = (bool) (
+                        $emp->teacher
+                        || ($emp->teachings && $emp->teachings->isNotEmpty())
+                        || stripos((string) ($emp->status_pegawai ?? ''), 'guru') !== false
+                        || stripos((string) ($emp->position?->name ?? ''), 'guru') !== false
+                        || stripos((string) ($emp->position?->name ?? ''), 'pendidik') !== false
+                    );
+                    $posName = $emp->position?->name ?? $emp->user?->roles?->first()?->name ?? ($isGuru ? 'Tenaga Pendidik / Guru' : ($emp->status_pegawai ?? 'Tenaga Kependidikan'));
                     $isFemale = ($emp->jenis_kelamin === 'P' || $emp->jenis_kelamin === 'female' || str_contains(strtolower($uName), 'ustadzah') || str_contains(strtolower($uName), 'siti') || str_contains(strtolower($uName), 'rahma') || str_contains(strtolower($uName), 'ibu'));
 
                     $uid = $emp->user_id;
@@ -724,14 +734,14 @@ class KepalaSekolahDashboardService
                     $isOnline = $isCurrentUser || ($lastLoginTime && $lastLoginTime->gte($onlineThreshold));
 
                     if ($isOnline) {
-                        $lastSeen = $isCurrentUser ? 'Aktif sekarang' : 'Login ' . $lastLoginTime->diffForHumans();
+                        $lastSeen = $isCurrentUser ? 'Aktif sekarang' : 'Masuk ' . $lastLoginTime->locale('id')->diffForHumans();
                         $activity = 'Sesi aktif di portal sistem';
                     } elseif ($lastLoginTime) {
-                        $lastSeen = 'Offline (Login ' . $lastLoginTime->diffForHumans() . ')';
-                        $activity = 'Terakhir login ' . $lastLoginTime->format('d M Y, H:i') . ' WIB';
+                        $lastSeen = 'Tidak Aktif (Masuk ' . $lastLoginTime->locale('id')->diffForHumans() . ')';
+                        $activity = 'Terakhir masuk ' . $lastLoginTime->locale('id')->translatedFormat('d M Y, H:i') . ' WIB';
                     } else {
-                        $lastSeen = 'Offline';
-                        $activity = 'Belum pernah login ke sistem';
+                        $lastSeen = 'Tidak Aktif';
+                        $activity = 'Belum pernah masuk ke sistem';
                     }
 
                     $nipDisplay = $emp->niy ? 'NIY. ' . $emp->niy : ($emp->nik ? 'NIK. ' . $emp->nik : '—');
@@ -743,6 +753,7 @@ class KepalaSekolahDashboardService
                         'name' => $uName,
                         'nama' => $uName,
                         'role' => $posName,
+                        'is_guru' => $isGuru,
                         'nip' => $nipDisplay,
                         'dept' => $emp->educationUnit?->name ?? $emp->unit?->name ?? $unitNama,
                         'activity' => $activity,
@@ -1370,7 +1381,10 @@ class KepalaSekolahDashboardService
                 ->where(function ($q) use ($like) {
                     $q->whereDoesntHave('teacher')
                       ->whereDoesntHave('teachings')
-                      ->where('status_pegawai', 'NOT ' . $like, '%Guru%')
+                      ->where(function ($sp) use ($like) {
+                          $sp->whereNull('status_pegawai')
+                             ->orWhere('status_pegawai', 'NOT ' . $like, '%Guru%');
+                      })
                       ->whereDoesntHave('position', function ($p) use ($like) {
                           $p->where('name', $like, '%Guru%')
                             ->orWhere('name', $like, '%Pendidik%');
@@ -1478,12 +1492,12 @@ class KepalaSekolahDashboardService
             ],
             'attendance_meta' => [
                 'date' => $attDateToUse,
-                'date_label' => Carbon::parse($attDateToUse)->translatedFormat('d M Y'),
+                'date_label' => Carbon::parse($attDateToUse)->locale('id')->translatedFormat('d M Y'),
                 'is_today' => $attDateToUse === $today,
                 'is_weekend' => Carbon::parse($attDateToUse)->isWeekend(),
                 'has_activity' => ($hadirHariIni + $terlambat + $izin + $sakit + $alpha) > 0,
                 'latest_active_date' => $latestActiveDate,
-                'latest_active_date_label' => $latestActiveDate ? Carbon::parse($latestActiveDate)->translatedFormat('d M Y') : null,
+                'latest_active_date_label' => $latestActiveDate ? Carbon::parse($latestActiveDate)->locale('id')->translatedFormat('d M Y') : null,
                 'total_evaluated' => count($studentAttendance),
             ],
             'pengurus_yayasan' => $pengurusYayasan,
