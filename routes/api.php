@@ -538,7 +538,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/employees/import-template', [EmployeeController::class, 'template'])
         ->middleware('permission:employee.view|employee.view_all|sistem.master_data');
     Route::get('/employees', [EmployeeController::class, 'index'])
-        ->middleware('permission:employee.view|employee.view_all|foundation.employee.view|sistem.master_data|attendance_permission.view|lesson_attendance.view|teacher.attendance.view');
+        ->middleware('permission:employee.view|employee.view_all|foundation.employee.view|sistem.master_data|attendance_permission.view|lesson_attendance.view|teacher.attendance.view|dashboard.waka-kurikulum.view|dashboard.waka-kesiswaan.view|academic.subject.view|academic.view');
     Route::get('/employees/{employee}', [EmployeeController::class, 'show'])
         ->middleware('permission:employee.view|employee.view_all|foundation.employee.view|sistem.master_data');
 
