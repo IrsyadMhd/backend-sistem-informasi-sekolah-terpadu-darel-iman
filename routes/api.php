@@ -1109,10 +1109,10 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Gate Attendance (Absensi Kedatangan & Pulang Sekolah)
     Route::prefix('gate-attendance')->group(function () {
-        Route::get('/logs', [GateAttendanceController::class, 'index'])->middleware('can:gate_attendance.view');
-        Route::get('/stats', [GateAttendanceController::class, 'stats'])->middleware('can:gate_attendance.view');
-        Route::get('/schedule-config', [GateAttendanceController::class, 'getScheduleConfig'])->middleware('permission:gate_attendance.config|gate_attendance.view');
-        Route::get('/schedule-config/all', [GateAttendanceController::class, 'getAllScheduleConfigs'])->middleware('permission:gate_attendance.config|gate_attendance.view');
+        Route::get('/logs', [GateAttendanceController::class, 'index'])->middleware('permission:gate_attendance.view|attendance.view|dashboard.waka-kesiswaan.view');
+        Route::get('/stats', [GateAttendanceController::class, 'stats'])->middleware('permission:gate_attendance.view|attendance.view|dashboard.waka-kesiswaan.view');
+        Route::get('/schedule-config', [GateAttendanceController::class, 'getScheduleConfig'])->middleware('permission:gate_attendance.config|gate_attendance.view|attendance.view|dashboard.waka-kesiswaan.view');
+        Route::get('/schedule-config/all', [GateAttendanceController::class, 'getAllScheduleConfigs'])->middleware('permission:gate_attendance.config|gate_attendance.view|attendance.view|dashboard.waka-kesiswaan.view');
         Route::post('/schedule-config', [GateAttendanceController::class, 'saveScheduleConfig'])->middleware('can:gate_attendance.config');
         Route::post('/scan-in', [GateAttendanceController::class, 'scanCheckIn'])->middleware('can:gate_attendance.scan');
         Route::post('/scan-out', [GateAttendanceController::class, 'scanCheckOut'])->middleware('can:gate_attendance.scan');
