@@ -56,7 +56,7 @@ class TataUsahaDashboardService
         $siswaGender = $this->countGender((clone $activeStudentQuery)->pluck('gender'));
         $pegawaiGender = $this->countGender((clone $employeeQuery)->pluck('jenis_kelamin'));
 
-        $siswaIncomplete = (clone $studentQuery)->where(function ($q) {
+        $siswaIncomplete = (clone $activeStudentQuery)->where(function ($q) {
             $q->whereNull('nisn')
                 ->orWhere('nisn', '')
                 ->orWhere(function ($pq) {
@@ -452,6 +452,7 @@ class TataUsahaDashboardService
             'present', 'late', 'Present', 'Late',
         ];
         $permitStatuses = ['IZIN', 'Izin', 'izin', 'SAKIT', 'Sakit', 'sakit', 'permit', 'sick', 'Permit', 'Sick'];
+        $permitStatuses = ['IZIN', 'Izin', 'izin', 'SAKIT', 'Sakit', 'sakit', 'permit', 'sick', 'Permit', 'Sick'];
 
         $siswaHadirQuery = Attendance::query()
             ->whereDate('attendance_date', $targetDate)
@@ -797,6 +798,7 @@ class TataUsahaDashboardService
             'HADIR_DALAM_TOLERANSI', 'Hadir Dalam Toleransi', 'hadir_dalam_toleransi',
             'present', 'late', 'Present', 'Late',
         ];
+        $permitStatuses = ['IZIN', 'Izin', 'izin', 'SAKIT', 'Sakit', 'sakit', 'permit', 'sick', 'Permit', 'Sick'];
 
         if ($tab === 'pegawai' || $tab === 'guru' || $tab === 'guru_hadir') {
             $query = Attendance::query()
@@ -844,7 +846,7 @@ class TataUsahaDashboardService
                 ->whereDate('attendance_date', $targetDate)
                 ->whereNotNull('student_id')
                 ->whereIn('student_id', (clone $studentQuery)->select('id'))
-                ->whereIn('status', $presentStatuses)
+                ->whereIn('status', array_merge($presentStatuses, $permitStatuses))
                 ->pluck('student_id')
                 ->unique()
                 ->filter()
