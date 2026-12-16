@@ -94,7 +94,7 @@ class SuperAdminDashboardService
             $activeUnits = ($unitModel && $unitModel->is_active) ? 1 : 0;
             $totalEmployees = $unitModel ? $unitModel->employees()->count() : 0;
             $totalTeachers = $unitModel ? $applyTeacherScope($unitModel->employees())->count() : 0;
-            $totalStudents = $unitModel ? $unitModel->students()->count() : 0;
+            $totalStudents = $unitModel ? $unitModel->students()->where('is_active', true)->count() : 0;
 
             // Total parents of students in this unit
             $totalParents = ParentModel::whereHas('students', function ($q) use ($unitFilter) {
@@ -119,7 +119,7 @@ class SuperAdminDashboardService
             $activeUnits = EducationUnit::where('is_active', true)->count();
             $totalEmployees = Employee::count();
             $totalTeachers = $applyTeacherScope(Employee::query())->count();
-            $totalStudents = Student::count();
+            $totalStudents = Student::where('is_active', true)->count();
             $totalParents = ParentModel::count();
             $totalClasses = Kelas::count();
 
@@ -154,7 +154,9 @@ class SuperAdminDashboardService
 
         // 3. Charts Data
         // Student distribution per unit
-        $studentDistQuery = EducationUnit::withCount('students');
+        $studentDistQuery = EducationUnit::withCount([
+            'students' => fn ($q) => $q->where('is_active', true),
+        ]);
         if ($unitFilter) {
             $studentDistQuery->where('id', $unitFilter);
         }
@@ -219,7 +221,7 @@ class SuperAdminDashboardService
 
         // 4. Tables Data - Units summary (dynamic, no hardcoded limit 10)
         $unitQuery = EducationUnit::withCount([
-            'students',
+            'students' => fn ($q) => $q->where('is_active', true),
             'employees',
             'employees as teachers_count' => fn ($q) => $applyTeacherScope($q),
             'classes',
