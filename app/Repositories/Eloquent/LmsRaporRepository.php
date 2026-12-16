@@ -25,7 +25,7 @@ class LmsRaporRepository implements LmsRaporRepositoryInterface
             'semester',
             'tahunAjaran',
             'waliKelas',
-        ]);
+        ])->whereHas('siswa');
 
         if (! empty($filters['with_trashed'])) {
             $query->withTrashed();
@@ -82,7 +82,7 @@ class LmsRaporRepository implements LmsRaporRepositoryInterface
             'semester',
             'tahunAjaran',
             'waliKelas',
-        ]);
+        ])->whereHas('siswa');
 
         if ($withTrashed) {
             $query->withTrashed();
