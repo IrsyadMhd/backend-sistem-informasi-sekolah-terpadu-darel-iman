@@ -236,6 +236,32 @@ class ProfileController extends Controller
                 $employee->update(['foto' => $path]);
             }
 
+            $student = $user->student;
+            if ($student) {
+                $oldStudentPhoto = $student->getRawOriginal('photo');
+                if ($oldStudentPhoto && Storage::disk('public')->exists($oldStudentPhoto)) {
+                    Storage::disk('public')->delete($oldStudentPhoto);
+                }
+                $studentMeta = is_array($student->metadata) ? $student->metadata : [];
+                $studentMeta['photo'] = $path;
+                $studentMeta['foto'] = $path;
+                $studentMeta['foto_url'] = asset('storage/' . $path);
+                $student->forceFill([
+                    'photo' => $path,
+                    'photo_thumb' => $path,
+                    'metadata' => $studentMeta,
+                ])->save();
+            }
+
+            $parent = $user->parent;
+            if ($parent) {
+                $parentUrl = asset('storage/' . $path);
+                $parent->forceFill([
+                    'photo_url' => $parentUrl,
+                    'avatar_url' => $parentUrl,
+                ])->save();
+            }
+
             $metadata = $user->metadata ?? [];
             $metadata['avatar'] = $path;
             $user->update(['metadata' => $metadata]);
@@ -247,8 +273,8 @@ class ProfileController extends Controller
             'employee.unit:id,name,code',
             'employee.position:id,name,level_jabatan',
             'employee.division:id,name,code',
-            'student:id,user_id,unit_id',
-            'parent:id,user_id',
+            'student:id,user_id,unit_id,gender,photo,photo_thumb',
+            'parent:id,user_id,photo_url,avatar_url',
         ]);
 
         return response()->json([
@@ -319,6 +345,13 @@ class ProfileController extends Controller
             $fotoUrl = str_starts_with($employee->foto, 'http')
                 ? $employee->foto
                 : asset('storage/' . $employee->foto);
+        } elseif ($user->student && ($user->student->photo || $user->student->photo_url)) {
+            $studentRawPhoto = $user->student->photo_url ?? $user->student->photo;
+            $fotoUrl = str_starts_with($studentRawPhoto, 'http') || str_starts_with($studentRawPhoto, 'data:')
+                ? $studentRawPhoto
+                : asset('storage/' . ltrim($studentRawPhoto, '/'));
+        } elseif ($user->parent && ($user->parent->photo_url || $user->parent->avatar_url)) {
+            $fotoUrl = $user->parent->photo_url ?? $user->parent->avatar_url;
         } elseif (isset($user->metadata['avatar'])) {
             $fotoUrl = str_starts_with($user->metadata['avatar'], 'http')
                 ? $user->metadata['avatar']

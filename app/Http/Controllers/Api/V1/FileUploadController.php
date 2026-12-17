@@ -29,7 +29,7 @@ class FileUploadController extends Controller
         $filename = 'upload_' . Str::uuid()->toString() . '.' . $extension;
 
         $path = $file->storeAs($folder, $filename, 'public');
-        $url = Storage::disk('public')->url($path);
+        $url = rtrim($request->getSchemeAndHttpHost(), '/') . '/storage/' . ltrim($path, '/');
 
         return response()->json([
             'status' => 'success',

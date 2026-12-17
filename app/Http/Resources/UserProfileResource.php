@@ -24,7 +24,13 @@ class UserProfileResource extends JsonResource
         $accessPolicy = RolePolicyDefaults::resolveUserPolicy($this->resource);
         $accessiblePaths = app(NavigationService::class)->getAccessiblePathsForUser($this->resource, 'web');
 
-        $photoUrl = $this->photo_url ?? $employee?->photo_url ?? $student?->photo_url;
+        $metaAvatar = data_get($this->metadata, 'avatar');
+        $metaAvatarUrl = $metaAvatar
+            ? (str_starts_with((string) $metaAvatar, 'http') || str_starts_with((string) $metaAvatar, 'data:')
+                ? (string) $metaAvatar
+                : asset('storage/' . ltrim((string) $metaAvatar, '/')))
+            : null;
+        $photoUrl = $this->photo_url ?? $employee?->photo_url ?? $student?->photo_url ?? $parent?->photo_url ?? $metaAvatarUrl;
         $avatarUrl = $this->avatar_url ?? $photoUrl;
 
         $resolvedGender = $employee?->jenis_kelamin

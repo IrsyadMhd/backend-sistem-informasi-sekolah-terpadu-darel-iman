@@ -318,6 +318,9 @@ class StudentController extends Controller
                     'students.id',
                     'students.nis',
                     'students.full_name as nama',
+                    'students.photo',
+                    'students.photo_thumb',
+                    \Illuminate\Support\Facades\DB::raw("students.metadata->>'foto_url' as foto_url"),
                     'education_units.name as unit',
                     'education_units.level as jenjang',
                     'tbl_kelas.nama_kelas as kelas',
@@ -412,6 +415,11 @@ class StudentController extends Controller
         }
 
         $photoCandidate = $validated['photo'] ?? $validated['foto'] ?? $metadata['foto_url'] ?? $metadata['photo'] ?? $metadata['foto'] ?? null;
+        $hasExplicitPhotoRemoval = (
+            (array_key_exists('photo', $validated) && empty($validated['photo'])) ||
+            (array_key_exists('foto', $validated) && empty($validated['foto'])) ||
+            (array_key_exists('foto_url', $metadata) && empty($metadata['foto_url']))
+        );
         $resolvedPhotoPath = $this->handlePhotoData($photoCandidate);
 
         $payload = [
@@ -433,7 +441,13 @@ class StudentController extends Controller
             $payload['photo_thumb'] = $resolvedPhotoPath;
             $metadata['photo'] = $resolvedPhotoPath;
             $metadata['foto'] = $resolvedPhotoPath;
-            $metadata['foto_url'] = str_starts_with($resolvedPhotoPath, 'http') ? $resolvedPhotoPath : Storage::disk('public')->url($resolvedPhotoPath);
+            $metadata['foto_url'] = str_starts_with($resolvedPhotoPath, 'http') || str_starts_with($resolvedPhotoPath, 'data:')
+                ? $resolvedPhotoPath
+                : asset('storage/' . ltrim($resolvedPhotoPath, '/'));
+        } elseif ($hasExplicitPhotoRemoval && empty($metadata['photo']) && empty($metadata['foto'])) {
+            $payload['photo'] = null;
+            $payload['photo_thumb'] = null;
+            unset($metadata['photo'], $metadata['foto'], $metadata['foto_url']);
         }
 
         $payload['metadata'] = $metadata;
@@ -489,11 +503,15 @@ class StudentController extends Controller
 
     private function syncUserAvatar(Student $student): void
     {
-        if ($student->user_id && !empty($student->photo)) {
+        if ($student->user_id) {
             $user = User::find($student->user_id);
             if ($user) {
                 $userMeta = $user->metadata ?? [];
-                $userMeta['avatar'] = $student->photo;
+                if (! empty($student->photo)) {
+                    $userMeta['avatar'] = $student->photo;
+                } else {
+                    unset($userMeta['avatar']);
+                }
                 $user->metadata = $userMeta;
                 $user->save();
             }
