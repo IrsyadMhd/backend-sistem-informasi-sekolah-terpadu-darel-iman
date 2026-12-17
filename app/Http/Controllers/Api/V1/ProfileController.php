@@ -29,7 +29,7 @@ class ProfileController extends Controller
             'employee.unit:id,name,code',
             'employee.position:id,name,level_jabatan',
             'employee.division:id,name,code',
-            'student:id,user_id,unit_id',
+            'student:id,user_id,unit_id,gender',
             'parent:id,user_id',
         ]);
 
@@ -71,8 +71,17 @@ class ProfileController extends Controller
 
         $name = $validated['name'] ?? $validated['fullName'] ?? null;
         $phone = $validated['phone'] ?? $validated['no_hp'] ?? null;
+        $normalizedGender = null;
+        if (array_key_exists('jenis_kelamin', $validated)) {
+            $rawGender = strtolower(trim((string) ($validated['jenis_kelamin'] ?? '')));
+            if (in_array($rawGender, ['l', 'laki-laki'], true)) {
+                $normalizedGender = 'L';
+            } elseif (in_array($rawGender, ['p', 'perempuan'], true)) {
+                $normalizedGender = 'P';
+            }
+        }
 
-        DB::transaction(function () use ($user, $validated, $name, $phone) {
+        DB::transaction(function () use ($user, $validated, $name, $phone, $normalizedGender) {
             // 1. Update User Record
             $userPayload = [
                 'email' => strtolower($validated['email']),
@@ -82,6 +91,15 @@ class ProfileController extends Controller
             }
             if ($name) {
                 $userPayload['name'] = $name;
+            }
+            if (array_key_exists('jenis_kelamin', $validated)) {
+                $meta = is_array($user->metadata) ? $user->metadata : [];
+                if ($normalizedGender !== null) {
+                    $meta['jenis_kelamin'] = $normalizedGender;
+                } else {
+                    unset($meta['jenis_kelamin'], $meta['gender']);
+                }
+                $userPayload['metadata'] = $meta;
             }
             $user->fill($userPayload)->save();
 
@@ -135,8 +153,8 @@ class ProfileController extends Controller
                 if (array_key_exists('tanggal_lahir', $validated)) {
                     $employeePayload['tanggal_lahir'] = $validated['tanggal_lahir'];
                 }
-                if (array_key_exists('jenis_kelamin', $validated)) {
-                    $employeePayload['jenis_kelamin'] = $validated['jenis_kelamin'];
+                if (array_key_exists('jenis_kelamin', $validated) && $normalizedGender !== null) {
+                    $employeePayload['jenis_kelamin'] = $normalizedGender;
                 }
                 if (array_key_exists('agama', $validated)) {
                     $employeePayload['agama'] = $validated['agama'];
@@ -157,7 +175,7 @@ class ProfileController extends Controller
             'employee.unit:id,name,code',
             'employee.position:id,name,level_jabatan',
             'employee.division:id,name,code',
-            'student:id,user_id,unit_id',
+            'student:id,user_id,unit_id,gender',
             'parent:id,user_id',
         ]);
 
@@ -307,12 +325,19 @@ class ProfileController extends Controller
                 : asset('storage/' . $user->metadata['avatar']);
         }
 
+        $resolvedGender = $employee?->jenis_kelamin
+            ?? $user->student?->gender
+            ?? data_get($user->metadata, 'jenis_kelamin')
+            ?? data_get($user->metadata, 'gender');
+
         return [
             'id' => $user->id,
             'name' => $user->name,
             'fullName' => $employee?->nama_lengkap ?? $user->name,
             'email' => $user->email,
             'phone' => $user->phone ?? $employee?->no_hp,
+            'jenis_kelamin' => $resolvedGender,
+            'gender' => $resolvedGender,
             'roles' => $roles,
             'role_level' => $accessPolicy['role_level'] ?? 99,
             'permissions' => $permissions,
@@ -358,6 +383,10 @@ class ProfileController extends Controller
                 ] : null,
             ] : null,
             'metadata' => $user->metadata,
+            'student' => $user->student ? [
+                'id' => $user->student->id,
+                'gender' => $user->student->gender,
+            ] : null,
             'created_at' => $user->created_at?->toIso8601String(),
         ];
     }
