@@ -1154,6 +1154,10 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware('permission:academic.schedule.view|sistem.master_data|pembelajaran.jadwal_pelajaran|teacher.schedule.view');
     Route::get('/schedules/export', [ScheduleController::class, 'export'])
         ->middleware('permission:academic.schedule.view|sistem.master_data|pembelajaran.jadwal_pelajaran|teacher.schedule.view|report.export');
+    Route::get('/schedules/import-template', [ScheduleController::class, 'importTemplate'])
+        ->middleware('permission:academic.schedule.view|academic.schedule.create|sistem.master_data|pembelajaran.jadwal_pelajaran');
+    Route::post('/schedules/import', [ScheduleController::class, 'import'])
+        ->middleware('permission:academic.schedule.create|academic.manage|sistem.master_data');
     Route::get('/schedules/matrix', [ScheduleController::class, 'matrix'])
         ->middleware('permission:academic.schedule.view|sistem.master_data|pembelajaran.jadwal_pelajaran|teacher.schedule.view');
     Route::apiResource('schedules', ScheduleController::class)->only(['index', 'show'])
@@ -1512,6 +1516,7 @@ Route::middleware('auth:sanctum')->group(function () {
                 Route::post('/wallet/topup/{topupId}/simulate-webhook', [StudentWalletPortalController::class, 'simulateWebhookSuccess']);
                 Route::get('/wallet/limit-requests', [StudentWalletPortalController::class, 'limitRequests']);
                 Route::post('/wallet/limit-requests', [StudentWalletPortalController::class, 'requestLimit']);
+                Route::post('/wallet/pin', [StudentWalletPortalController::class, 'setPin']);
             });
             Route::get('/reports', [StudentParentPortalController::class, 'reports'])->middleware('child.portal.gate');
             Route::get('/reports/{id}/download', [StudentParentPortalController::class, 'downloadReport'])->middleware('child.portal.gate');
@@ -1781,6 +1786,7 @@ Route::prefix('wallet-governance')
     Route::put('/unit-settings/{unitId}', [WalletGovernanceController::class, 'updateUnitSetting']);
     Route::get('/students', [WalletGovernanceController::class, 'students']);
     Route::put('/students/{studentId}/limit', [WalletGovernanceController::class, 'updateStudentLimit']);
+    Route::post('/students/{studentId}/reset-pin', [WalletGovernanceController::class, 'resetStudentPin']);
     Route::get('/limit-requests', [WalletGovernanceController::class, 'limitRequests']);
     Route::post('/limit-requests/{requestId}/review', [WalletGovernanceController::class, 'reviewLimitRequest']);
     Route::get('/transactions', [WalletGovernanceController::class, 'transactions']);

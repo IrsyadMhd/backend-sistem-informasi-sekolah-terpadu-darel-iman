@@ -11,6 +11,7 @@ use App\Models\WalletTopup;
 use App\Models\WalletTransaction;
 use App\Models\WalletWebhookDelivery;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -102,10 +103,113 @@ class StudentWalletService
         ];
     }
 
+    public function resolvePinPolicy(Student $student, ?StudentWallet $wallet = null): array
+    {
+        $wallet = $wallet ?: $this->getOrCreateWallet($student);
+        $unitSetting = $this->getUnitSetting($student->unit_id);
+
+        $unitRequirePin = $unitSetting ? (bool) $unitSetting->require_pin : true;
+        $requirePin = $wallet->pin_required_override !== null
+            ? (bool) $wallet->pin_required_override
+            : $unitRequirePin;
+
+        $maxAttempts = max(3, min(10, (int) ($unitSetting?->max_pin_attempts ?? 5)));
+        $lockMinutes = max(5, min(1440, (int) ($unitSetting?->pin_lock_minutes ?? 15)));
+        $pinFreeMaxAmount = max(0, (int) ($unitSetting?->pin_free_max_amount ?? 0));
+        $isLocked = $wallet->isPinLocked();
+        $failedAttempts = $isLocked ? (int) $wallet->pin_failed_attempts : ($wallet->pin_locked_until !== null ? 0 : (int) $wallet->pin_failed_attempts);
+
+        return [
+            'require_pin' => $requirePin,
+            'pin_free_max_amount' => $pinFreeMaxAmount,
+            'max_pin_attempts' => $maxAttempts,
+            'pin_lock_minutes' => $lockMinutes,
+            'has_pin' => $wallet->hasPin(),
+            'pin_set_at' => $wallet->pin_set_at?->toIso8601String(),
+            'is_pin_locked' => $isLocked,
+            'pin_locked_until' => $isLocked ? $wallet->pin_locked_until?->toIso8601String() : null,
+            'pin_failed_attempts' => $failedAttempts,
+            'remaining_pin_attempts' => max(0, $maxAttempts - $failedAttempts),
+        ];
+    }
+
+    public function setOrChangePin(Student $student, string $newPin, ?string $currentPin = null, bool $bypassCurrentCheck = false): array
+    {
+        if (! preg_match('/^\d{6}$/', $newPin)) {
+            return [
+                'success' => false,
+                'http_status' => 422,
+                'message' => 'PIN belanja wajib terdiri dari tepat 6 digit angka.',
+            ];
+        }
+
+        $wallet = $this->getOrCreateWallet($student);
+
+        if ($wallet->hasPin() && ! $bypassCurrentCheck) {
+            if (! $currentPin || ! Hash::check($currentPin, $wallet->pin_hash)) {
+                return [
+                    'success' => false,
+                    'http_status' => 422,
+                    'message' => 'PIN lama tidak sesuai.',
+                ];
+            }
+        }
+
+        $wallet->update([
+            'pin_hash' => Hash::make($newPin),
+            'pin_set_at' => now(),
+            'pin_failed_attempts' => 0,
+            'pin_locked_until' => null,
+        ]);
+
+        return [
+            'success' => true,
+            'http_status' => 200,
+            'message' => 'PIN transaksi belanja koperasi berhasil disimpan.',
+            'data' => $this->resolvePinPolicy($student, $wallet->fresh()),
+        ];
+    }
+
+    public function resetStudentPin(Student $student, ?string $newPin = null): array
+    {
+        $wallet = $this->getOrCreateWallet($student);
+        $updates = [
+            'pin_failed_attempts' => 0,
+            'pin_locked_until' => null,
+        ];
+
+        if ($newPin !== null && $newPin !== '') {
+            if (! preg_match('/^\d{6}$/', $newPin)) {
+                return [
+                    'success' => false,
+                    'http_status' => 422,
+                    'message' => 'PIN baru wajib terdiri dari tepat 6 digit angka.',
+                ];
+            }
+            $updates['pin_hash'] = Hash::make($newPin);
+            $updates['pin_set_at'] = now();
+        } else {
+            $updates['pin_hash'] = null;
+            $updates['pin_set_at'] = null;
+        }
+
+        $wallet->update($updates);
+
+        return [
+            'success' => true,
+            'http_status' => 200,
+            'message' => $newPin
+                ? 'PIN belanja siswa berhasil direset dan kunci PIN dibuka.'
+                : 'PIN belanja siswa berhasil dihapus & kunci dibuka. Orang tua/siswa dapat membuat PIN baru melalui portal.',
+            'data' => $this->resolvePinPolicy($student, $wallet->fresh()),
+        ];
+    }
+
     public function getStudentWalletSummary(Student $student): array
     {
         $wallet = $this->getOrCreateWallet($student);
         $limits = $this->resolveEffectiveLimits($student, $wallet);
+        $pinSecurity = $this->resolvePinPolicy($student, $wallet);
 
         $activeTopup = WalletTopup::query()
             ->where('student_id', $student->id)
@@ -137,6 +241,7 @@ class StudentWalletService
             ],
             'balance' => (int) $wallet->balance,
             'limits' => $limits,
+            'pin_security' => $pinSecurity,
             'active_topup' => $activeTopup ? $this->formatTopup($activeTopup) : null,
             'pending_limit_request' => $pendingLimitRequest ? [
                 'id' => $pendingLimitRequest->id,
@@ -701,6 +806,10 @@ class StudentWalletService
 
         $wallet = $this->getOrCreateWallet($student);
         $limits = $this->resolveEffectiveLimits($student, $wallet);
+        $pinSecurity = $this->resolvePinPolicy($student, $wallet);
+
+        $pinReady = ! $pinSecurity['is_pin_locked']
+            && (! $pinSecurity['require_pin'] || $pinSecurity['has_pin'] || $pinSecurity['pin_free_max_amount'] > 0);
 
         return [
             'success' => true,
@@ -719,7 +828,8 @@ class StudentWalletService
                 ],
                 'balance' => (int) $wallet->balance,
                 'limits' => $limits,
-                'can_transact' => $limits['is_wallet_active'] && ! $wallet->is_frozen && $wallet->balance > 0 && $limits['remaining_daily_limit'] > 0,
+                'pin_security' => $pinSecurity,
+                'can_transact' => $limits['is_wallet_active'] && ! $wallet->is_frozen && $wallet->balance > 0 && $limits['remaining_daily_limit'] > 0 && $pinReady,
             ],
         ];
     }
@@ -780,6 +890,97 @@ class StudentWalletService
                     'http_status' => 403,
                     'message' => $lockedWallet->frozen_reason ?: 'Dompet siswa sedang dibekukan oleh pihak sekolah.',
                 ];
+            }
+
+            // Validasi PIN Transaksi Koperasi
+            $pinPolicy = $this->resolvePinPolicy($student, $lockedWallet);
+            $needsPin = $pinPolicy['require_pin']
+                && ($pinPolicy['pin_free_max_amount'] <= 0 || $amount > $pinPolicy['pin_free_max_amount']);
+
+            if ($needsPin) {
+                if ($lockedWallet->isPinLocked()) {
+                    $minsLeft = max(1, (int) ceil(now()->diffInSeconds($lockedWallet->pin_locked_until, false) / 60));
+                    return [
+                        'success' => false,
+                        'http_status' => 423,
+                        'code' => 'PIN_LOCKED',
+                        'message' => "PIN belanja siswa sementara terkunci karena terlalu banyak percobaan salah. Coba lagi dalam {$minsLeft} menit atau hubungi TU/Orang Tua untuk membuka kunci.",
+                        'pin_locked_until' => $lockedWallet->pin_locked_until?->toIso8601String(),
+                    ];
+                }
+
+                if (! $lockedWallet->hasPin()) {
+                    return [
+                        'success' => false,
+                        'http_status' => 422,
+                        'code' => 'PIN_NOT_SET',
+                        'message' => 'Siswa belum mengatur PIN belanja 6 digit. Mohon aktifkan PIN melalui Portal Orang Tua atau Portal Siswa terlebih dahulu.',
+                    ];
+                }
+
+                $submittedPin = trim((string) ($payload['pin'] ?? ''));
+                if ($submittedPin === '') {
+                    return [
+                        'success' => false,
+                        'http_status' => 422,
+                        'code' => 'PIN_REQUIRED',
+                        'message' => 'Masukkan PIN belanja 6 digit siswa untuk melanjutkan transaksi.',
+                    ];
+                }
+
+                if (! Hash::check($submittedPin, $lockedWallet->pin_hash)) {
+                    $baseAttempts = $lockedWallet->pin_locked_until !== null ? 0 : (int) $lockedWallet->pin_failed_attempts;
+                    $nextAttempts = $baseAttempts + 1;
+                    $maxAttempts = $pinPolicy['max_pin_attempts'];
+
+                    if ($nextAttempts >= $maxAttempts) {
+                        $lockedUntil = now()->addMinutes($pinPolicy['pin_lock_minutes']);
+                        $lockedWallet->update([
+                            'pin_failed_attempts' => $nextAttempts,
+                            'pin_locked_until' => $lockedUntil,
+                        ]);
+
+                        try {
+                            app(ParentStudentNotificationService::class)->notifyForStudent(
+                                studentId: (string) $student->id,
+                                title: 'Peringatan Keamanan: PIN Dompet Terkunci',
+                                body: "PIN belanja {$student->full_name} dikunci selama {$pinPolicy['pin_lock_minutes']} menit karena {$maxAttempts}x kesalahan input PIN di kasir.",
+                                channel: 'wallet',
+                                metadata: ['type' => 'wallet_pin_locked'],
+                                includeStudent: true
+                            );
+                        } catch (\Throwable) {}
+
+                        return [
+                            'success' => false,
+                            'http_status' => 423,
+                            'code' => 'PIN_LOCKED',
+                            'message' => "PIN salah {$maxAttempts} kali. Dompet dikunci selama {$pinPolicy['pin_lock_minutes']} menit demi keamanan.",
+                            'pin_locked_until' => $lockedUntil->toIso8601String(),
+                        ];
+                    }
+
+                    $lockedWallet->update([
+                        'pin_failed_attempts' => $nextAttempts,
+                        'pin_locked_until' => null,
+                    ]);
+
+                    $remaining = max(0, $maxAttempts - $nextAttempts);
+                    return [
+                        'success' => false,
+                        'http_status' => 422,
+                        'code' => 'PIN_INVALID',
+                        'message' => "PIN belanja tidak sesuai. Sisa percobaan: {$remaining} kali.",
+                        'remaining_pin_attempts' => $remaining,
+                    ];
+                }
+
+                if ((int) $lockedWallet->pin_failed_attempts > 0 || $lockedWallet->pin_locked_until !== null) {
+                    $lockedWallet->update([
+                        'pin_failed_attempts' => 0,
+                        'pin_locked_until' => null,
+                    ]);
+                }
             }
 
             if ((int) $lockedWallet->balance < $amount) {

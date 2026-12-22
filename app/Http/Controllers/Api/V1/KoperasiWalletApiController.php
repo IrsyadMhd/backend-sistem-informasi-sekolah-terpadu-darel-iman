@@ -59,6 +59,7 @@ class KoperasiWalletApiController extends Controller
             'nisn' => ['nullable', 'string', 'max:64'],
             'student_id' => ['nullable', 'string', 'max:64'],
             'amount' => ['required', 'integer', 'min:1'],
+            'pin' => ['nullable', 'digits:6'],
             'reference_no' => ['nullable', 'string', 'max:100'],
             'merchant_name' => ['nullable', 'string', 'max:100'],
             'cashier_name' => ['nullable', 'string', 'max:100'],

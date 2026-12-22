@@ -271,6 +271,42 @@ class StudentWalletPortalController extends Controller
         ], 201);
     }
 
+    public function setPin(Request $request): JsonResponse
+    {
+        $student = $this->resolvePortalStudent($request);
+        if (! $student) {
+            return response()->json(['success' => false, 'message' => 'Data siswa tidak ditemukan.'], 404);
+        }
+
+        $validated = $request->validate([
+            'current_pin' => ['nullable', 'digits:6'],
+            'new_pin' => ['required', 'digits:6'],
+            'confirm_pin' => ['required', 'same:new_pin'],
+        ], [
+            'current_pin.digits' => 'PIN lama harus terdiri dari 6 digit angka.',
+            'new_pin.required' => 'PIN baru wajib diisi.',
+            'new_pin.digits' => 'PIN baru harus terdiri dari 6 digit angka.',
+            'confirm_pin.required' => 'Konfirmasi PIN wajib diisi.',
+            'confirm_pin.same' => 'Konfirmasi PIN tidak cocok dengan PIN baru.',
+        ]);
+
+        $user = $request->user();
+        $isParentOrAdmin = $user && $user->hasAnyRole([
+            'Orang Tua', 'orang_tua', 'orang-tua', 'Orangtua', 'Wali Murid', 'parent', 'Wali', 'wali',
+            'Super Admin', 'super_admin', 'Admin', 'admin',
+        ]);
+
+        // Orang tua dapat langsung mengatur / mereset PIN anak tanpa memasukkan PIN lama
+        $result = $this->walletService->setOrChangePin(
+            student: $student,
+            newPin: (string) $validated['new_pin'],
+            currentPin: $validated['current_pin'] ?? null,
+            bypassCurrentCheck: $isParentOrAdmin
+        );
+
+        return response()->json($result, $result['http_status'] ?? 200);
+    }
+
     private function resolvePortalStudent(Request $request): ?Student
     {
         $user = $request->user();

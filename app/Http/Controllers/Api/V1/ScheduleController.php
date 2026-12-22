@@ -12,6 +12,7 @@ use App\Models\MasterKurikulum;
 use App\Models\Semester;
 use App\Models\Subject;
 use App\Models\User;
+use App\Services\ScheduleImportService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -1371,6 +1372,130 @@ class ScheduleController extends Controller
                 'matrix_rows' => $rows,
                 'total_jadwal' => $schedules->count(),
             ],
+        ]);
+    }
+
+    public function importTemplate(Request $request)
+    {
+        $this->authorizeView($request->user());
+        $format = strtolower((string) $request->query('format', 'xlsx'));
+
+        $curYear = (int) date('Y');
+        $tahunAktif = AcademicYear::where('is_active', true)->value('name') ?? "{$curYear}/" . ($curYear + 1);
+        $semesterAktif = Semester::where('is_active', true)->value('name') ?? 'Semester Ganjil';
+        $sampleKelas = Kelas::whereNull('deleted_at')->value('nama_kelas') ?? 'Kelas 1A';
+        $sampleMapel = Subject::whereNull('deleted_at')->value('nama_mapel') ?? 'Bahasa Arab';
+        $sampleGuru = Employee::whereNull('deleted_at')->value('nama_lengkap') ?? 'Nama Guru';
+
+        $headers = ['No', 'Hari', 'Jam Mulai', 'Jam Selesai', 'Mata Pelajaran', 'Kelas', 'Guru Pengampu', 'Tahun Ajaran', 'Semester', 'Ruangan', 'Status'];
+        $sample = [1, 'Senin', '07:30', '08:45', $sampleMapel, $sampleKelas, $sampleGuru, $tahunAktif, $semesterAktif, $sampleKelas, 'Aktif'];
+
+        $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setTitle('Jadwal Pelajaran');
+        $sheet->fromArray($headers, null, 'A1');
+        $sheet->fromArray($sample, null, 'A2');
+
+        if ($format === 'csv') {
+            $writer = new \PhpOffice\PhpSpreadsheet\Writer\Csv($spreadsheet);
+            $filename = 'template_import_jadwal.csv';
+            $contentType = 'text/csv; charset=UTF-8';
+        } else {
+            $writer = new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($spreadsheet);
+            $filename = 'template_import_jadwal.xlsx';
+            $contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        }
+
+        return response()->streamDownload(function () use ($writer) {
+            $writer->save('php://output');
+        }, $filename, ['Content-Type' => $contentType]);
+    }
+
+    public function import(Request $request, ScheduleImportService $importer): JsonResponse
+    {
+        $user = $request->user();
+        $this->authorizeManage($user, 'create');
+
+        $overwrite = filter_var($request->input('overwrite', false), FILTER_VALIDATE_BOOLEAN);
+        $requestedUnitId = $request->input('unit_pendidikan_id') ?: $request->input('unit_id');
+
+        $accessibleUnitIds = $this->accessibleUnitIds($user);
+        if ($accessibleUnitIds !== null) {
+            if (empty($accessibleUnitIds)) {
+                abort(403, 'Anda tidak memiliki akses unit pendidikan untuk mengimpor jadwal.');
+            }
+            if ($requestedUnitId && ! in_array($requestedUnitId, $accessibleUnitIds, true)) {
+                abort(403, 'Anda tidak memiliki akses ke unit pendidikan yang dipilih.');
+            }
+            $defaultUnitId = $requestedUnitId ?: $accessibleUnitIds[0];
+        } else {
+            $defaultUnitId = $requestedUnitId ?: null;
+        }
+
+        if ($request->hasFile('file')) {
+            $request->validate([
+                'file' => 'required|file|mimes:xlsx,xls,csv,txt|max:10240',
+            ]);
+
+            $file = $request->file('file');
+            $ext = strtolower($file->getClientOriginalExtension() ?: 'xlsx');
+            $tmpDir = storage_path('app/imports');
+            if (! is_dir($tmpDir)) {
+                @mkdir($tmpDir, 0755, true);
+            }
+            $tmpPath = $tmpDir . '/import_sched_' . uniqid() . '.' . $ext;
+            $file->move($tmpDir, basename($tmpPath));
+
+            try {
+                $result = $importer->importFromFile(
+                    $tmpPath,
+                    $defaultUnitId,
+                    (string) $user->id,
+                    $overwrite,
+                    false,
+                    'web_schedule_import'
+                );
+                @unlink($tmpPath);
+            } catch (\Throwable $e) {
+                @unlink($tmpPath);
+
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Gagal membaca berkas jadwal: ' . $e->getMessage(),
+                ], 422);
+            }
+        } else {
+            $rows = $request->input('data', $request->input('rows', []));
+            if (is_string($rows)) {
+                $decoded = json_decode($rows, true);
+                if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                    $rows = $decoded;
+                }
+            }
+
+            if (! is_array($rows) || empty($rows)) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Berkas spreadsheet atau payload data jadwal tidak boleh kosong.',
+                ], 422);
+            }
+
+            $result = $importer->prosesImport(
+                $rows,
+                $defaultUnitId,
+                (string) $user->id,
+                $overwrite,
+                false,
+                'web_schedule_import'
+            );
+        }
+
+        $totalSuccess = ($result['berhasil'] ?? 0) + ($result['diperbarui'] ?? 0);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => "Proses impor jadwal selesai: {$totalSuccess} tersimpan ({$result['berhasil']} baru, {$result['diperbarui']} diperbarui), {$result['duplikat']} dilewati, {$result['gagal']} gagal.",
+            'data' => $result,
         ]);
     }
 }
