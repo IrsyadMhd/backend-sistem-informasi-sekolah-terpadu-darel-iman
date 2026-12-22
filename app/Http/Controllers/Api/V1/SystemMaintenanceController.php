@@ -1413,10 +1413,12 @@ class SystemMaintenanceController extends Controller
         }
 
         if (!$activeAcademicYear) {
+            $curYear = (int) date('Y');
+            $nextYear = $curYear + 1;
             $activeAcademicYear = AcademicYear::create([
-                'name' => '2026/2027',
-                'start_date' => '2026-07-01',
-                'end_date' => '2027-06-30',
+                'name' => "{$curYear}/{$nextYear}",
+                'start_date' => "{$curYear}-07-01",
+                'end_date' => "{$nextYear}-06-30",
                 'is_active' => true,
             ]);
         }

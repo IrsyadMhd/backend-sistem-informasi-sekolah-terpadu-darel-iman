@@ -240,13 +240,21 @@ class ChildPortalGateService
         }
 
         $statusCode = (int) ($sipdeiResult['status_code'] ?? 500);
+        $sipdeiKelas = trim((string) ($sipdeiResult['data']['kelas'] ?? ''));
+        $sipdeiJenisSekolah = trim((string) ($sipdeiResult['data']['jenis_sekolah'] ?? ''));
         $sipdeiMeta = [
             'nis_pembayaran' => $matchedNis,
             'nama_lengkap' => $sipdeiResult['data']['nama_lengkap'] ?? $student->full_name,
+            'kelas' => $sipdeiKelas !== '' ? $sipdeiKelas : null,
+            'jenis_sekolah' => $sipdeiJenisSekolah !== '' ? $sipdeiJenisSekolah : null,
             'status_code' => $statusCode,
             'from_cache' => $sipdeiResult['from_cache'] ?? false,
             'message' => $sipdeiResult['message'] ?? null,
         ];
+
+        if (! empty($sipdeiResult['success'])) {
+            $this->syncStudentKelasFromSipdei($student, $sipdeiKelas !== '' ? $sipdeiKelas : null);
+        }
 
         if (!empty($sipdeiResult['success'])) {
             $rawList = $sipdeiResult['data']['tagihan'] ?? [];
@@ -618,6 +626,34 @@ class ChildPortalGateService
             'total_remaining' => 0,
             'reason' => null,
         ];
+    }
+
+    private function syncStudentKelasFromSipdei(Student $student, ?string $sipdeiKelas): void
+    {
+        if (! $sipdeiKelas || (bool) data_get($student->metadata, 'is_dummy', false)) {
+            return;
+        }
+
+        $currentKelas = $student->relationLoaded('kelas') ? $student->kelas : $student->kelas()->first();
+        $curSource = data_get($currentKelas?->metadata, 'source');
+        if (in_array($curSource, ['gdrive_master_data_2026', 'sipdei_sync'], true)) {
+            return;
+        }
+
+        $target = app(\App\Services\Imports\DynamicEntityResolver::class)
+            ->resolveStudentTargetKelas($student, $sipdeiKelas, false);
+
+        if ($target && $target->id !== $student->kelas_id) {
+            $meta = is_array($student->metadata) ? $student->metadata : [];
+            if ($student->kelas_id && empty($meta['previous_kelas_id'])) {
+                $meta['previous_kelas_id'] = $student->kelas_id;
+            }
+            $meta['sipdei_kelas_raw'] = $sipdeiKelas;
+            $student->forceFill([
+                'kelas_id' => $target->id,
+                'metadata' => $meta,
+            ])->saveQuietly();
+        }
     }
 }
 

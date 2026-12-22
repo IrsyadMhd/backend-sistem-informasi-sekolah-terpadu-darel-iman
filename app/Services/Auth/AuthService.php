@@ -473,8 +473,8 @@ class AuthService
             return true;
         }
 
-        // Dukungan harmonisasi kredensial akun uji coba testing QA
-        if (str_ends_with($user->email, '.test@dareliman.sch.id')) {
+        // Dukungan harmonisasi kredensial akun uji coba khusus lingkungan local/testing saja (nonaktif di staging & production)
+        if (app()->environment(['local', 'testing']) && str_ends_with($user->email, '.test@dareliman.sch.id')) {
             $fallbackTestPasswords = ['TuTest@2026!', 'SekolahTest@2026!', 'GuruTest@2026!', 'KepsekTest@2026!', 'YayasanTest@2026!', 'DivisiTest@2026!'];
             if (in_array($password, $fallbackTestPasswords, true)) {
                 return true;

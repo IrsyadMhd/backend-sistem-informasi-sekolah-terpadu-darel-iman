@@ -286,7 +286,7 @@ class TahunAjaranController extends Controller
         if (! is_array($rows) || empty($rows)) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Payload data impor tahun ajaran tidak boleh kosong.',
+                'message' => 'Data impor tahun ajaran tidak boleh kosong.',
             ], 422);
         }
 
@@ -302,16 +302,19 @@ class TahunAjaranController extends Controller
 
     public function importTemplate(): JsonResponse
     {
+        $curYear = (int) date('Y');
+        $nextYear = $curYear + 1;
+
         return response()->json([
             'status' => 'success',
             'columns' => ['name', 'start_date', 'end_date', 'is_active', 'keterangan'],
             'sample' => [
                 [
-                    'name' => '2026/2027',
-                    'start_date' => '2026-07-01',
-                    'end_date' => '2027-06-30',
+                    'name' => "{$curYear}/{$nextYear}",
+                    'start_date' => "{$curYear}-07-01",
+                    'end_date' => "{$nextYear}-06-30",
                     'is_active' => '1',
-                    'keterangan' => 'Tahun Ajaran 2026/2027',
+                    'keterangan' => "Tahun Ajaran {$curYear}/{$nextYear}",
                 ],
             ],
         ]);

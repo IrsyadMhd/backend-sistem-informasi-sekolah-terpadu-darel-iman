@@ -206,7 +206,8 @@ class TeacherMonitoringService
                     'teacher' => [
                         'id' => $employee?->id,
                         'name' => $employee?->nama_lengkap ?: $user?->name,
-                        'photo_url' => $employee?->photo_url,
+                        'photo_url' => $employee?->photo_url ?? $employee?->foto,
+                        'gender' => $employee?->jenis_kelamin,
                     ],
                     'unit' => $employee?->unit?->only(['id', 'name', 'code']),
                     'schedule' => [
@@ -284,7 +285,8 @@ class TeacherMonitoringService
                     'teacher' => [
                         'id' => $employee?->id,
                         'name' => $employee?->nama_lengkap ?: $user?->name,
-                        'photo_url' => $employee?->photo_url,
+                        'photo_url' => $employee?->photo_url ?? $employee?->foto,
+                        'gender' => $employee?->jenis_kelamin,
                     ],
                     'unit' => $employee?->unit?->only(['id', 'name', 'code']),
                     'schedule' => [

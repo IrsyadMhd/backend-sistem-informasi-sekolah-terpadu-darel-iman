@@ -412,7 +412,7 @@ class KelasController extends Controller
         if (! is_array($rows) || empty($rows)) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Payload data impor tidak boleh kosong atau tidak ada baris data yang valid.',
+                'message' => 'Data impor tidak boleh kosong atau tidak ada baris data yang valid.',
             ], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
@@ -448,15 +448,16 @@ class KelasController extends Controller
      */
     public function template(): JsonResponse
     {
+        $curYear = (int) date('Y');
         return response()->json([
             'headers' => ['kode_kelas', 'nama_kelas', 'jenjang', 'tingkat', 'unit_pendidikan', 'tahun_ajaran', 'semester', 'kapasitas', 'ruangan', 'status'],
             'sample' => [
                 'kode_kelas' => 'KLS-1A',
-                'nama_kelas' => 'Kelas 1A Abu Bakar',
+                'nama_kelas' => 'Kelas 1A',
                 'jenjang' => 'SDIT',
                 'tingkat' => '1',
                 'unit_pendidikan' => 'SDIT 1',
-                'tahun_ajaran' => '2026/2027',
+                'tahun_ajaran' => "{$curYear}/" . ($curYear + 1),
                 'semester' => 'Ganjil',
                 'kapasitas' => 30,
                 'ruangan' => 'Ruang 101',

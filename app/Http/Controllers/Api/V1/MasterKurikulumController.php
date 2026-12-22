@@ -361,7 +361,7 @@ class MasterKurikulumController extends Controller
         if (! is_array($rows) || empty($rows)) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Payload data impor tidak boleh kosong.',
+                'message' => 'Data impor tidak boleh kosong.',
             ], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 

@@ -10,38 +10,98 @@ class PurgeDummyDataCommand extends Command
 {
     protected $signature = 'dummy:purge
         {--dry-run : Tampilkan jumlah data dummy yang akan dihapus tanpa menghapus}
-        {--force : Jalankan penghapusan tanpa konfirmasi interaktif}';
+        {--force : Jalankan penghapusan tanpa konfirmasi interaktif}
+        {--allow-non-production : Izinkan eksekusi penghapusan di environment non-production (local/staging)}
+        {--with-test-accounts : Ikut hapus akun uji coba multi-peran (*.test@dareliman*) saat cutover production}';
 
-    protected $description = 'Hapus seluruh data dummy (metadata.is_dummy = true) dengan aman tanpa menyentuh data riil.';
+    protected $description = 'Hapus seluruh data dummy (metadata.is_dummy = true & marker QA/test) dengan aman tanpa menyentuh data riil.';
 
     public function handle(): int
     {
         $dryRun = (bool) $this->option('dry-run');
 
-        $dummyStudentIds = DB::table('students')
-            ->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")
+        if (! $dryRun && ! app()->environment('production') && ! $this->option('allow-non-production')) {
+            $env = app()->environment();
+            $this->error("Ditolak: APP_ENV saat ini '{$env}'. Data dummy dipertahankan di local/staging.");
+            $this->line('Gunakan --dry-run untuk inspeksi, atau --allow-non-production jika benar-benar ingin membersihkan dummy di non-production.');
+
+            return self::FAILURE;
+        }
+
+        $dummyStudentIds = $this->applyIsDummyFilter(DB::table('students'))
             ->pluck('id')
             ->all();
 
-        $dummyEmployeeIds = DB::table('employees')
-            ->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")
+        $dummyEmployeeIds = $this->applyIsDummyFilter(DB::table('employees'))
             ->pluck('id')
             ->all();
 
         $dummySubjectIds = DB::table('subjects')
-            ->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")
+            ->where(function ($q) {
+                $this->applyIsDummyFilter($q)
+                    ->orWhere('kode_mapel', 'like', 'DMY-%')
+                    ->orWhere('code', 'like', 'DMY-%');
+            })
             ->pluck('id')
             ->all();
 
-        $dummyScheduleIds = DB::table('class_schedules')
-            ->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")
+        $dummyScheduleIds = $this->applyIsDummyFilter(DB::table('class_schedules'))
             ->pluck('id')
             ->all();
 
-        $dummyUserIds = DB::table('users')
-            ->where('email', 'like', '%@dummy.dareliman.sch.id')
-            ->pluck('id')
-            ->all();
+        $dummyKelasIds = [];
+        if (Schema::hasTable('tbl_kelas')) {
+            $hasKelasMeta = Schema::hasColumn('tbl_kelas', 'metadata');
+            $dummyKelasIds = DB::table('tbl_kelas')
+                ->where(function ($q) use ($hasKelasMeta) {
+                    if ($hasKelasMeta) {
+                        $this->applyIsDummyFilter($q);
+                    }
+                    $q->orWhereRaw('LOWER(nama_kelas) LIKE ?', ['qa %'])
+                        ->orWhereRaw('LOWER(nama_kelas) LIKE ?', ['%[dummy]%'])
+                        ->orWhere('nama_kelas', '=', 'Kelas Belum Ditentukan');
+                })
+                ->when($hasKelasMeta, function ($q) {
+                    if (DB::getDriverName() === 'pgsql') {
+                        $q->whereRaw("COALESCE(metadata->>'source', '') = ''");
+                    } else {
+                        $q->where(fn ($sub) => $sub->whereNull('metadata->source')->orWhere('metadata->source', ''));
+                    }
+                })
+                ->pluck('id')
+                ->all();
+        }
+
+        $dummyPositionIds = Schema::hasTable('positions')
+            ? DB::table('positions')
+                ->where(function ($q) {
+                    $this->applyIsDummyFilter($q)
+                        ->orWhereRaw('LOWER(name) LIKE ?', ['%qa%'])
+                        ->orWhereRaw('LOWER(name) LIKE ?', ['%[uat]%']);
+                })
+                ->pluck('id')
+                ->all()
+            : [];
+
+        $dummyKurikulumIds = Schema::hasTable('master_kurikulum')
+            ? DB::table('master_kurikulum')
+                ->where(function ($q) {
+                    $q->where('kode_kurikulum', 'like', 'TEST-DEMO-%')
+                        ->orWhereRaw('LOWER(kode_kurikulum) LIKE ?', ['%qa%'])
+                        ->orWhereRaw('LOWER(nama_kurikulum) LIKE ?', ['%qa %']);
+                })
+                ->pluck('id')
+                ->all()
+            : [];
+
+        $dummyUserQuery = DB::table('users')
+            ->where(function ($q) {
+                $q->where('email', 'like', '%@dummy.dareliman.sch.id');
+                if ($this->option('with-test-accounts')) {
+                    $q->orWhere('email', 'like', '%.test@dareliman%');
+                }
+            });
+        $dummyUserIds = $dummyUserQuery->pluck('id')->all();
 
         $dummyParentIds = Schema::hasTable('parents')
             ? DB::table('parents')->whereIn('user_id', $dummyUserIds)->pluck('id')->all()
@@ -75,13 +135,13 @@ class PurgeDummyDataCommand extends Command
             'attendances' => $this->countByMetaOrStudent('attendances', $dummyStudentIds),
             'student_notes' => $this->countByMetaOrStudent('student_notes', $dummyStudentIds),
             'lesson_attendance_sessions' => Schema::hasTable('lesson_attendance_sessions')
-                ? DB::table('lesson_attendance_sessions')->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")->count()
+                ? $this->applyIsDummyFilter(DB::table('lesson_attendance_sessions'))->count()
                 : 0,
             'lms_pengumpulan_tugas' => Schema::hasTable('lms_pengumpulan_tugas')
-                ? DB::table('lms_pengumpulan_tugas')->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")->count()
+                ? $this->applyIsDummyFilter(DB::table('lms_pengumpulan_tugas'))->count()
                 : 0,
             'lms_penugasan' => Schema::hasTable('lms_penugasan')
-                ? DB::table('lms_penugasan')->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")->count()
+                ? $this->applyIsDummyFilter(DB::table('lms_penugasan'))->count()
                 : 0,
             'lms_ujian_sesi' => Schema::hasTable('lms_ujian_sesi')
                 ? DB::table('lms_ujian_sesi')->whereIn('ujian_id', function ($q) {
@@ -101,7 +161,10 @@ class PurgeDummyDataCommand extends Command
                 ? DB::table('lms_rapor')->where('catatan_wali_kelas', 'like', '[DUMMY]%')->count()
                 : 0,
             'class_schedules' => count($dummyScheduleIds),
+            'tbl_kelas' => count($dummyKelasIds),
             'subjects' => count($dummySubjectIds),
+            'master_kurikulum' => count($dummyKurikulumIds),
+            'positions' => count($dummyPositionIds),
             'students' => count($dummyStudentIds),
             'employees' => count($dummyEmployeeIds),
             'parents' => count($dummyParentIds),
@@ -138,19 +201,20 @@ class PurgeDummyDataCommand extends Command
             $dummyEmployeeIds,
             $dummySubjectIds,
             $dummyScheduleIds,
+            $dummyKelasIds,
+            $dummyPositionIds,
+            $dummyKurikulumIds,
             $dummyUserIds,
             $dummyParentIds
         ) {
             if (Schema::hasTable('tahfizh_ayah_achievements')) {
-                DB::table('tahfizh_ayah_achievements')
-                    ->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")
+                $this->applyIsDummyFilter(DB::table('tahfizh_ayah_achievements'))
                     ->when($dummyStudentIds, fn ($q) => $q->orWhereIn('student_id', $dummyStudentIds))
                     ->delete();
             }
 
             if (Schema::hasTable('tahfizh_daily_logs')) {
-                DB::table('tahfizh_daily_logs')
-                    ->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")
+                $this->applyIsDummyFilter(DB::table('tahfizh_daily_logs'))
                     ->when($dummyStudentIds, fn ($q) => $q->orWhereIn('student_id', $dummyStudentIds))
                     ->delete();
             }
@@ -160,8 +224,7 @@ class PurgeDummyDataCommand extends Command
             }
 
             if (Schema::hasTable('munaqasyah_tahfizhs')) {
-                DB::table('munaqasyah_tahfizhs')
-                    ->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")
+                $this->applyIsDummyFilter(DB::table('munaqasyah_tahfizhs'))
                     ->when($dummyStudentIds, fn ($q) => $q->orWhereIn('student_id', $dummyStudentIds))
                     ->delete();
             }
@@ -197,35 +260,27 @@ class PurgeDummyDataCommand extends Command
             }
 
             if (Schema::hasTable('attendances')) {
-                DB::table('attendances')
-                    ->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")
+                $this->applyIsDummyFilter(DB::table('attendances'))
                     ->when($dummyStudentIds, fn ($q) => $q->orWhereIn('student_id', $dummyStudentIds))
                     ->delete();
             }
 
             if (Schema::hasTable('student_notes')) {
-                DB::table('student_notes')
-                    ->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")
+                $this->applyIsDummyFilter(DB::table('student_notes'))
                     ->when($dummyStudentIds, fn ($q) => $q->orWhereIn('student_id', $dummyStudentIds))
                     ->delete();
             }
 
             if (Schema::hasTable('lesson_attendance_sessions')) {
-                DB::table('lesson_attendance_sessions')
-                    ->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")
-                    ->delete();
+                $this->applyIsDummyFilter(DB::table('lesson_attendance_sessions'))->delete();
             }
 
             if (Schema::hasTable('lms_pengumpulan_tugas')) {
-                DB::table('lms_pengumpulan_tugas')
-                    ->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")
-                    ->delete();
+                $this->applyIsDummyFilter(DB::table('lms_pengumpulan_tugas'))->delete();
             }
 
             if (Schema::hasTable('lms_penugasan')) {
-                DB::table('lms_penugasan')
-                    ->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE")
-                    ->delete();
+                $this->applyIsDummyFilter(DB::table('lms_penugasan'))->delete();
             }
 
             if (Schema::hasTable('lms_ujian_sesi')) {
@@ -252,12 +307,26 @@ class PurgeDummyDataCommand extends Command
             }
 
             if ($dummyScheduleIds) {
+                if (Schema::hasTable('class_schedule_teachers')) {
+                    DB::table('class_schedule_teachers')->whereIn('class_schedule_id', $dummyScheduleIds)->delete();
+                }
                 DB::table('class_schedules')->whereIn('id', $dummyScheduleIds)->delete();
             }
 
             if ($dummySubjectIds) {
                 DB::table('class_schedules')->whereIn('subject_id', $dummySubjectIds)->delete();
+                if (Schema::hasTable('employee_teachings')) {
+                    DB::table('employee_teachings')->whereIn('subject_id', $dummySubjectIds)->delete();
+                }
+                if (Schema::hasTable('subject_teachers')) {
+                    DB::table('subject_teachers')->whereIn('subject_id', $dummySubjectIds)->delete();
+                }
                 DB::table('subjects')->whereIn('id', $dummySubjectIds)->delete();
+            }
+
+            if ($dummyKurikulumIds) {
+                DB::table('subjects')->whereIn('kurikulum_id', $dummyKurikulumIds)->update(['kurikulum_id' => null]);
+                DB::table('master_kurikulum')->whereIn('id', $dummyKurikulumIds)->delete();
             }
 
             if ($dummyStudentIds) {
@@ -270,8 +339,25 @@ class PurgeDummyDataCommand extends Command
             if ($dummyEmployeeIds) {
                 DB::table('tbl_kelas')->whereIn('wali_kelas_id', $dummyEmployeeIds)->update(['wali_kelas_id' => null]);
                 DB::table('subjects')->whereIn('guru_pengampu_id', $dummyEmployeeIds)->update(['guru_pengampu_id' => null]);
+                if (Schema::hasTable('employee_teachings')) {
+                    DB::table('employee_teachings')->whereIn('employee_id', $dummyEmployeeIds)->delete();
+                }
+                if (Schema::hasTable('class_schedule_teachers')) {
+                    DB::table('class_schedule_teachers')->whereIn('employee_id', $dummyEmployeeIds)->delete();
+                }
                 DB::table('class_schedules')->whereIn('employee_id', $dummyEmployeeIds)->delete();
                 DB::table('employees')->whereIn('id', $dummyEmployeeIds)->delete();
+            }
+
+            if ($dummyKelasIds) {
+                DB::table('students')->whereIn('kelas_id', $dummyKelasIds)->update(['kelas_id' => null]);
+                DB::table('class_schedules')->whereIn('kelas_id', $dummyKelasIds)->delete();
+                DB::table('tbl_kelas')->whereIn('id', $dummyKelasIds)->delete();
+            }
+
+            if ($dummyPositionIds) {
+                DB::table('employees')->whereIn('jabatan_id', $dummyPositionIds)->update(['jabatan_id' => null]);
+                DB::table('positions')->whereIn('id', $dummyPositionIds)->delete();
             }
 
             if ($dummyParentIds && Schema::hasTable('parents')) {
@@ -294,6 +380,16 @@ class PurgeDummyDataCommand extends Command
         return self::SUCCESS;
     }
 
+    private function applyIsDummyFilter($query, bool $or = false)
+    {
+        $method = $or ? 'orWhereRaw' : 'whereRaw';
+        if (DB::getDriverName() === 'pgsql') {
+            return $query->{$method}("(metadata->>'is_dummy')::boolean IS TRUE");
+        }
+
+        return $or ? $query->orWhere('metadata->is_dummy', true) : $query->where('metadata->is_dummy', true);
+    }
+
     private function countByMetaOrStudent(string $table, array $dummyStudentIds): int
     {
         if (! Schema::hasTable($table)) {
@@ -302,7 +398,7 @@ class PurgeDummyDataCommand extends Command
 
         return DB::table($table)
             ->where(function ($q) use ($dummyStudentIds) {
-                $q->whereRaw("(metadata->>'is_dummy')::boolean IS TRUE");
+                $this->applyIsDummyFilter($q);
                 if ($dummyStudentIds) {
                     $q->orWhereIn('student_id', $dummyStudentIds);
                 }

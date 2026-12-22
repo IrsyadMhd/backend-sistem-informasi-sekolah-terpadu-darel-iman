@@ -44,6 +44,7 @@ class Kelas extends Model
         'kapasitas',
         'ruangan',
         'status',
+        'metadata',
         'created_by',
         'updated_by',
         'deleted_by',
@@ -53,6 +54,7 @@ class Kelas extends Model
     {
         return [
             'kapasitas' => 'integer',
+            'metadata' => 'array',
             'created_at' => 'datetime',
             'updated_at' => 'datetime',
             'deleted_at' => 'datetime',

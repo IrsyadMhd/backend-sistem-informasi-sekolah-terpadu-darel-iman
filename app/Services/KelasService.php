@@ -199,6 +199,23 @@ class KelasService
             $progressPct = $totalAyats > 0 ? round(($totalAyats / 6236) * 100, 2) : 0;
 
             $stArray = $st->toArray();
+            $meta = is_array($st->metadata) ? $st->metadata : [];
+            $snapshot = is_array($st->portal_gate_snapshot) ? $st->portal_gate_snapshot : [];
+            $resolvedNis = $st->nis
+                ?: ($st->nisn
+                    ?: ($meta['nis']
+                        ?? $meta['nisn']
+                        ?? ($meta['pembiayaan']['nip_pembayaran'] ?? null)
+                        ?? ($meta['no_pendaftaran'] ?? null)
+                        ?? ($snapshot['sipdei_meta']['nis_pembayaran'] ?? null)));
+            if (empty($stArray['nis']) && ! empty($resolvedNis)) {
+                $stArray['nis'] = (string) $resolvedNis;
+            }
+            $stArray['nis_display'] = $resolvedNis ? (string) $resolvedNis : null;
+            $rawGender = strtolower(trim((string) ($st->gender ?? $meta['gender'] ?? $meta['jenis_kelamin'] ?? '')));
+            $stArray['jenis_kelamin'] = in_array($rawGender, ['l', 'male', 'laki-laki', 'laki', 'pria'], true)
+                ? 'L'
+                : (in_array($rawGender, ['p', 'female', 'perempuan', 'wanita'], true) ? 'P' : null);
             $stArray['total_ayats_memorized'] = $totalAyats;
             $stArray['total_surahs_memorized'] = $uniqueSurahs;
             $stArray['hafalan_surah_terakhir'] = $latestLog->hafalan_surah_name ?? null;

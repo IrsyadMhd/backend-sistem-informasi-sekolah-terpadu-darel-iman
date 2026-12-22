@@ -430,7 +430,7 @@ class SubjectController extends Controller
         if (! is_array($rows) || empty($rows)) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Payload data impor mata pelajaran tidak boleh kosong.',
+                'message' => 'Data impor mata pelajaran tidak boleh kosong.',
             ], 422);
         }
 

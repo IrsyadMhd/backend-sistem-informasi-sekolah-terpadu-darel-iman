@@ -23,7 +23,7 @@ class WakaKesiswaanDashboardController extends Controller
         if (! $user) {
             return response()->json([
                 'success' => false,
-                'message' => 'Unauthorized access.',
+                'message' => 'Anda tidak memiliki hak akses untuk membuka halaman ini.',
             ], 401);
         }
 

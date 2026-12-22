@@ -63,6 +63,7 @@ class DatabaseSeeder extends Seeder
         $this->call([
             ImportGoogleSheetPegawaiSeeder::class,
             ImportGoogleSheetSiswaSeeder::class,
+            SyncMasterDataFromImportsSeeder::class,
             ProvisionDefaultUserPasswordsSeeder::class,
         ]);
 

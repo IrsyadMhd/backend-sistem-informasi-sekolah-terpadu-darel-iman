@@ -609,7 +609,7 @@ class AlumniController extends Controller
         if (! is_array($rows) || empty($rows)) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Payload data impor alumni tidak boleh kosong.',
+                'message' => 'Data impor alumni tidak boleh kosong.',
             ], 422);
         }
 
