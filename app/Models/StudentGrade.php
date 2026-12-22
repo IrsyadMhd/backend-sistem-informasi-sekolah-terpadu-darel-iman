@@ -107,13 +107,29 @@ class StudentGrade extends Model
         $bobotUTS = $modul?->bobot_uts ?? 20.0;
         $bobotUAS = $modul?->bobot_uas ?? 20.0;
 
-        $total = ($this->score_assignment ?? 0) * ($bobotTugas / 100)
-            + ($this->score_quiz ?? 0) * ($bobotQuiz / 100)
-            + ($this->score_project ?? 0) * ($bobotProjek / 100)
-            + ($this->score_midterm ?? 0) * ($bobotUTS / 100)
-            + ($this->score_final ?? 0) * ($bobotUAS / 100);
+        $components = [
+            [$this->score_assignment, $bobotTugas],
+            [$this->score_quiz, $bobotQuiz],
+            [$this->score_project, $bobotProjek],
+            [$this->score_midterm, $bobotUTS],
+            [$this->score_final, $bobotUAS],
+        ];
 
-        return round($total, 2);
+        $weightedSum = 0.0;
+        $activeWeight = 0.0;
+
+        foreach ($components as [$val, $weight]) {
+            if ($val !== null && $weight > 0) {
+                $weightedSum += ((float) $val) * ((float) $weight);
+                $activeWeight += (float) $weight;
+            }
+        }
+
+        if ($activeWeight <= 0) {
+            return 0.0;
+        }
+
+        return round($weightedSum / $activeWeight, 2);
     }
 
     /**

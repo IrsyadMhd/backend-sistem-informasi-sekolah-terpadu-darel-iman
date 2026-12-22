@@ -121,6 +121,15 @@ class LmsRaporService
             throw new \Exception('Rapor tidak ditemukan.');
         }
 
+        $rapor->loadMissing([
+            'siswa.educationUnit',
+            'kelas.unitPendidikan',
+            'kelas.waliKelas',
+            'semester',
+            'tahunAjaran',
+            'waliKelas',
+        ]);
+
         // Ambil per-subject StudentGrade (Penilaian) untuk rincian tabel Rapor
         $grades = StudentGrade::with(['subject'])
             ->where('student_id', $rapor->siswa_id)
@@ -128,36 +137,97 @@ class LmsRaporService
             ->where('academic_year_id', $rapor->tahun_ajaran_id)
             ->get();
 
+        // Fallback jika periode akademik pada student_grades belum ter-bind exact
+        if ($grades->isEmpty()) {
+            $grades = StudentGrade::with(['subject'])
+                ->where('student_id', $rapor->siswa_id)
+                ->whereNotNull('final_score')
+                ->get();
+        }
+
+        $unit = $rapor->kelas?->unitPendidikan ?? $rapor->siswa?->educationUnit;
+        $unitMeta = is_array($unit?->metadata) ? $unit->metadata : [];
+
+        $siteSetting = \App\Models\SiteSetting::query()->first();
+        $foundationName = $siteSetting?->school_name ?: 'Yayasan Dar el-Iman';
+        $logoUrl = $unit?->logo_url ?: $siteSetting?->logo_url;
+
+        // Cari Kepala Sekolah asli dari metadata unit atau pegawai berjabatan Kepala Sekolah/Mudir di unit tersebut
+        $principalName = $unitMeta['principal_name'] ?? $unitMeta['kepala_sekolah'] ?? null;
+        $principalNip = $unitMeta['principal_nip'] ?? $unitMeta['nip_kepsek'] ?? null;
+
+        if (! $principalName && $unit?->id) {
+            $kepsekEmployee = \App\Models\Employee::query()
+                ->where('unit_id', $unit->id)
+                ->where(function ($q) {
+                    $q->where('position', 'ilike', '%kepala sekolah%')
+                        ->orWhere('position', 'ilike', '%mudir%')
+                        ->orWhere('position', 'ilike', '%pimpinan%');
+                })
+                ->first();
+            if ($kepsekEmployee) {
+                $principalName = $kepsekEmployee->full_name;
+                $principalNip = $principalNip ?: ($kepsekEmployee->niy ?? $kepsekEmployee->nip ?? '-');
+            }
+        }
+
+        $wali = $rapor->waliKelas ?? $rapor->kelas?->waliKelas;
+
+        $mappedGrades = $grades->map(function ($g) {
+            $score = $g->final_score !== null ? round((float) $g->final_score, 2) : null;
+            $letter = $score !== null ? StudentGrade::getGradeLetter((float) $score) : ($g->grade_letter ?? '-');
+            $kkm = $g->subject?->kkm !== null ? (float) $g->subject->kkm : 75.0;
+
+            return [
+                'id' => $g->id,
+                'subject_id' => $g->subject_id,
+                'subject_name' => $g->subject?->nama_mapel ?? $g->subject?->nama_pelajaran ?? $g->subject?->name ?? 'Mata Pelajaran',
+                'subject_code' => $g->subject?->kode_mapel ?? $g->subject?->kode_pelajaran ?? $g->subject?->code ?? 'MP',
+                'kkm' => $kkm,
+                'score_assignment' => $g->score_assignment,
+                'score_quiz' => $g->score_quiz,
+                'score_project' => $g->score_project,
+                'score_midterm' => $g->score_midterm,
+                'score_final' => $g->score_final,
+                'final_score' => $score,
+                'grade' => $letter,
+                'grade_letter' => $letter,
+                'is_passed' => $score !== null ? $score >= $kkm : (bool) $g->is_passed,
+                'catatan' => $g->notes,
+                'notes' => $g->notes,
+            ];
+        })->values();
+
         return [
             'rapor' => $rapor,
-            'siswa' => $rapor->siswa,
+            'siswa' => [
+                'id' => $rapor->siswa?->id,
+                'name' => $rapor->siswa?->full_name ?? $rapor->siswa?->name ?? '-',
+                'full_name' => $rapor->siswa?->full_name ?? $rapor->siswa?->name ?? '-',
+                'nis' => $rapor->siswa?->nis ?? '-',
+                'nisn' => $rapor->siswa?->nisn ?? '-',
+            ],
             'kelas' => $rapor->kelas,
             'semester' => $rapor->semester,
             'tahun_ajaran' => $rapor->tahunAjaran,
-            'wali_kelas' => $rapor->waliKelas,
-            'grades' => $grades->map(function ($g) {
-                return [
-                    'id' => $g->id,
-                    'subject_name' => $g->subject?->nama_pelajaran ?? $g->subject?->name ?? 'Mata Pelajaran',
-                    'subject_code' => $g->subject?->kode_pelajaran ?? 'MP',
-                    'kkm' => 75.0,
-                    'score_assignment' => $g->score_assignment,
-                    'score_quiz' => $g->score_quiz,
-                    'score_project' => $g->score_project,
-                    'score_midterm' => $g->score_midterm,
-                    'score_final' => $g->score_final,
-                    'final_score' => $g->final_score,
-                    'grade_letter' => $g->grade_letter ?? StudentGrade::getGradeLetter((float) $g->final_score),
-                    'is_passed' => $g->is_passed,
-                    'notes' => $g->notes,
-                ];
-            }),
+            'wali_kelas' => [
+                'id' => $wali?->id,
+                'name' => $wali?->full_name ?? $wali?->name ?? null,
+                'nip' => $wali?->niy ?? $wali?->nip ?? '-',
+            ],
+            'grades' => $mappedGrades,
+            'nilai_mapel' => $mappedGrades,
             'school_info' => [
-                'nama_sekolah' => 'SMK / SMA ISLAM TERPADU EXCELLENCE',
-                'npsn' => '10801234',
-                'alamat' => 'Jl. Pendidikan Karakter No. 1, Kota Mandiri',
-                'kepala_sekolah' => 'Dr. H. Ahmad Dahlan, M.Pd.',
-                'nip_kepsek' => '19750817 200003 1 001',
+                'foundation_name' => $foundationName,
+                'name' => $unit?->name ?? $foundationName,
+                'nama_sekolah' => $unit?->name ?? $foundationName,
+                'logo_url' => $logoUrl,
+                'npsn' => $unitMeta['npsn'] ?? '-',
+                'address' => $unitMeta['address'] ?? $unitMeta['alamat'] ?? $siteSetting?->address ?? '',
+                'alamat' => $unitMeta['address'] ?? $unitMeta['alamat'] ?? $siteSetting?->address ?? '',
+                'phone' => $unitMeta['phone'] ?? $unitMeta['telepon'] ?? $siteSetting?->phone ?? '',
+                'kepala_sekolah' => $principalName ?: 'Kepala Sekolah',
+                'nip_kepsek' => $principalNip ?: '-',
             ],
         ];
     }

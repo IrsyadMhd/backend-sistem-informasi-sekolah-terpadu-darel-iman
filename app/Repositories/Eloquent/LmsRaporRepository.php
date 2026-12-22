@@ -260,7 +260,7 @@ class LmsRaporRepository implements LmsRaporRepositoryInterface
 
     public function getStats(array $filters = []): array
     {
-        $query = LmsRapor::query();
+        $query = LmsRapor::query()->whereHas('siswa');
 
         if (isset($filters['kelas_ids']) && is_array($filters['kelas_ids'])) {
             if (empty($filters['kelas_ids'])) {
