@@ -3768,8 +3768,28 @@ class StudentParentPortalController extends Controller
 
         $items = $grades->map(function (StudentGrade $grade) {
             $kkm = $grade->subject?->kkm !== null ? round((float) $grade->subject->kkm) : null;
-            $score = $grade->final_score !== null ? round((float) $grade->final_score) : null;
+            $rawFinal = $grade->final_score !== null ? (float) $grade->final_score : null;
+            $availableComponents = array_values(array_filter([
+                $grade->score_assignment,
+                $grade->score_quiz,
+                $grade->score_project,
+                $grade->score_midterm,
+                $grade->score_final,
+            ], fn ($v) => $v !== null));
+
+            // Jika nilai lama terhitung dengan rumus bobot tidak ternormalisasi (PTS/PAS kosong dianggap 0),
+            // hitung ulang menggunakan bobot komponen yang tersedia agar konsisten & akurat.
+            if (
+                count($availableComponents) > 0
+                && count($availableComponents) < 5
+                && ($rawFinal === null || $rawFinal < (min($availableComponents) * 0.5))
+            ) {
+                $rawFinal = $grade->hitungNilaiAkhir();
+            }
+
+            $score = $rawFinal !== null ? round($rawFinal) : null;
             $isPassed = $score !== null && $kkm !== null ? $score >= $kkm : null;
+            $letter = $score !== null ? StudentGrade::getGradeLetter((float) $score) : ($grade->grade_letter ?? null);
 
             return [
                 'id' => $grade->id,
@@ -3777,10 +3797,10 @@ class StudentParentPortalController extends Controller
                 'final_score' => $score,
                 'score_assignment' => $grade->score_assignment !== null ? round((float) $grade->score_assignment) : null,
                 'score_quiz' => $grade->score_quiz !== null ? round((float) $grade->score_quiz) : null,
-                'score_mid' => $grade->score_mid !== null ? round((float) $grade->score_mid) : null,
+                'score_mid' => $grade->score_midterm !== null ? round((float) $grade->score_midterm) : null,
                 'score_final' => $grade->score_final !== null ? round((float) $grade->score_final) : null,
-                'grade_letter' => $grade->grade_letter,
-                'predicate' => $grade->grade_letter ?? null,
+                'grade_letter' => $letter,
+                'predicate' => $letter,
                 'is_passed' => $isPassed,
                 'kkm' => $kkm,
                 'notes' => $grade->notes,
@@ -7393,23 +7413,13 @@ class StudentParentPortalController extends Controller
             ];
         })->values();
 
-        // 5. Tahfizh Harian (TahfizhDailyLog)
+        // 5. Tahfizh Harian (TahfizhDailyLog — STRICT hanya tanggal hari ini / $today)
         $tahfizhLog = TahfizhDailyLog::query()
             ->with(['teacher', 'employee', 'teacherUser'])
             ->where('student_id', $student->id)
             ->whereDate('record_date', $today)
             ->latest('created_at')
             ->first();
-
-        $isLatestFromPast = false;
-        if (! $tahfizhLog) {
-            $tahfizhLog = TahfizhDailyLog::query()
-                ->with(['teacher', 'employee', 'teacherUser'])
-                ->where('student_id', $student->id)
-                ->latest('record_date')
-                ->first();
-            $isLatestFromPast = (bool) $tahfizhLog;
-        }
 
         $tahfizhInfo = null;
         if ($tahfizhLog) {
@@ -7425,7 +7435,7 @@ class StudentParentPortalController extends Controller
                 'status' => $tahfizhLog->status,
                 'status_label' => $tahfizhLog->status ? ucfirst($tahfizhLog->status) : null,
                 'record_date' => $tahfizhLog->record_date ? Carbon::parse($tahfizhLog->record_date)->format('d M Y') : null,
-                'is_today' => ! $isLatestFromPast,
+                'is_today' => true,
             ];
         }
 

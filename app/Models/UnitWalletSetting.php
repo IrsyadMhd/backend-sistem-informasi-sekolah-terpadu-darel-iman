@@ -17,6 +17,10 @@ class UnitWalletSetting extends Model
         'default_per_tx_limit',
         'max_parent_request_limit',
         'allow_parent_limit_request',
+        'require_pin',
+        'pin_free_max_amount',
+        'max_pin_attempts',
+        'pin_lock_minutes',
         'updated_by',
     ];
 
@@ -26,6 +30,10 @@ class UnitWalletSetting extends Model
         'default_per_tx_limit' => 'integer',
         'max_parent_request_limit' => 'integer',
         'allow_parent_limit_request' => 'boolean',
+        'require_pin' => 'boolean',
+        'pin_free_max_amount' => 'integer',
+        'max_pin_attempts' => 'integer',
+        'pin_lock_minutes' => 'integer',
     ];
 
     public function unit()

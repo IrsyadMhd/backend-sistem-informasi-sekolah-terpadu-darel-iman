@@ -50,6 +50,10 @@ class WalletGovernanceController extends Controller
                 'default_per_tx_limit' => $setting?->default_per_tx_limit !== null ? (int) $setting->default_per_tx_limit : null,
                 'max_parent_request_limit' => $setting?->max_parent_request_limit !== null ? (int) $setting->max_parent_request_limit : null,
                 'allow_parent_limit_request' => (bool) ($setting?->allow_parent_limit_request ?? true),
+                'require_pin' => (bool) ($setting?->require_pin ?? true),
+                'pin_free_max_amount' => (int) ($setting?->pin_free_max_amount ?? 0),
+                'max_pin_attempts' => (int) ($setting?->max_pin_attempts ?? 5),
+                'pin_lock_minutes' => (int) ($setting?->pin_lock_minutes ?? 15),
                 'updated_at' => $setting?->updated_at?->toIso8601String(),
             ];
         })->values();
@@ -78,6 +82,10 @@ class WalletGovernanceController extends Controller
             'default_per_tx_limit' => ['nullable', 'integer', 'min:0', 'max:5000000'],
             'max_parent_request_limit' => ['nullable', 'integer', 'min:0', 'max:5000000'],
             'allow_parent_limit_request' => ['required', 'boolean'],
+            'require_pin' => ['sometimes', 'boolean'],
+            'pin_free_max_amount' => ['sometimes', 'integer', 'min:0', 'max:1000000'],
+            'max_pin_attempts' => ['sometimes', 'integer', 'min:3', 'max:10'],
+            'pin_lock_minutes' => ['sometimes', 'integer', 'min:5', 'max:1440'],
         ]);
 
         $setting = UnitWalletSetting::updateOrCreate(
@@ -181,6 +189,7 @@ class WalletGovernanceController extends Controller
                 'unit_name' => $student->educationUnit?->name ?? '-',
                 'balance' => (int) $wallet->balance,
                 'limits' => $limits,
+                'pin_security' => $this->walletService->resolvePinPolicy($student, $wallet),
             ];
         })->values();
 
@@ -193,6 +202,35 @@ class WalletGovernanceController extends Controller
                 'total' => $paginated->total(),
             ],
         ]);
+    }
+
+    public function resetStudentPin(Request $request, string $studentId): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user || ! $user->hasAnyRole(['Super Admin', 'super_admin', 'Admin', 'admin', 'Admin Unit', 'admin_unit', 'Kepala Sekolah', 'kepala_sekolah', 'Tata Usaha', 'tata_usaha', 'Operator', 'operator', 'Musyrif', 'musyrif'])) {
+            return response()->json(['success' => false, 'message' => 'Anda tidak memiliki izin untuk mereset PIN belanja siswa.'], 403);
+        }
+
+        $student = Student::query()->find($studentId);
+        if (! $student) {
+            return response()->json(['success' => false, 'message' => 'Siswa tidak ditemukan.'], 404);
+        }
+
+        $accessScope = app(\App\Services\AccessScopeService::class);
+        if (! $accessScope->hasGlobalScope($user)) {
+            $allowedUnitIds = $accessScope->accessibleEducationUnits($user)->pluck('id')->all();
+            if (! in_array((string) $student->unit_id, array_map('strval', $allowedUnitIds), true)) {
+                return response()->json(['success' => false, 'message' => 'Anda hanya dapat mereset PIN siswa pada unit pendidikan Anda sendiri.'], 403);
+            }
+        }
+
+        $validated = $request->validate([
+            'new_pin' => ['nullable', 'digits:6'],
+        ]);
+
+        $result = $this->walletService->resetStudentPin($student, $validated['new_pin'] ?? null);
+
+        return response()->json($result, $result['http_status'] ?? 200);
     }
 
     public function updateStudentLimit(Request $request, string $studentId): JsonResponse

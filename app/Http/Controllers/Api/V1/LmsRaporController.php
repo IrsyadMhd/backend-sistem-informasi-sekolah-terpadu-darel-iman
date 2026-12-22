@@ -170,8 +170,11 @@ class LmsRaporController extends Controller
                 'message' => 'Data cetak Rapor PDF berhasil disiapkan.',
                 'data' => [
                     'rapor' => new LmsRaporResource($pdfData['rapor']),
+                    'siswa' => $pdfData['siswa'],
+                    'wali_kelas' => $pdfData['wali_kelas'],
                     'school_info' => $pdfData['school_info'],
                     'grades' => $pdfData['grades'],
+                    'nilai_mapel' => $pdfData['nilai_mapel'],
                 ],
             ]);
         } catch (\Exception $e) {
