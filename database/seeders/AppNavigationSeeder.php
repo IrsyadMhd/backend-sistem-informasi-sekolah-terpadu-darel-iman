@@ -1131,12 +1131,18 @@ class AppNavigationSeeder extends Seeder
             }
         }
 
-        // Pastikan menu dompet belanja mencakup role admin_unit secara idempoten
+        // Pastikan menu dompet belanja mencakup role admin_unit & bendahara_yayasan secara idempoten
         $walletMenu = AppMenu::query()->find('keuangan-dompet-belanja');
         if ($walletMenu) {
             $roles = is_array($walletMenu->target_roles) ? $walletMenu->target_roles : [];
-            if (! in_array('admin_unit', $roles, true)) {
-                $roles[] = 'admin_unit';
+            $changed = false;
+            foreach (['admin_unit', 'bendahara_yayasan', 'Bendahara Yayasan'] as $requiredRole) {
+                if (! in_array($requiredRole, $roles, true)) {
+                    $roles[] = $requiredRole;
+                    $changed = true;
+                }
+            }
+            if ($changed) {
                 $walletMenu->update(['target_roles' => array_values($roles)]);
             }
         }

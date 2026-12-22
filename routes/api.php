@@ -1779,7 +1779,7 @@ Route::prefix('koperasi')->group(function () {
 Route::prefix('wallet-governance')
     ->middleware([
         'auth:sanctum',
-        'role:Super Admin|super_admin|Admin|admin|Admin Unit|admin_unit|Yayasan|yayasan|Kepala Sekolah|kepala_sekolah|Tata Usaha|tata_usaha|Operator|operator|Wali Kelas|wali_kelas|Guru|guru',
+        'role:Super Admin|super_admin|Admin|admin|Admin Unit|admin_unit|Yayasan|yayasan|Ketua Yayasan|ketua_yayasan|Pengurus Yayasan|pengurus_yayasan|Bendahara Yayasan|bendahara_yayasan|Kepala Sekolah|kepala_sekolah|Tata Usaha|tata_usaha|Operator|operator|Wali Kelas|wali_kelas|Guru|guru',
     ])
     ->group(function () {
     Route::get('/unit-settings', [WalletGovernanceController::class, 'unitSettings']);
