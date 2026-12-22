@@ -134,14 +134,37 @@ class ImportGoogleSheetSiswaSeeder extends Seeder
                     $birthDate = $this->parseDate($row[7] ?? '');
                     $gender = $this->normalizeGender($row[9] ?? '');
 
-                    // Resolusi Kelas / Rombel
+                    // Resolusi Kelas / Rombel (prioritaskan rombel real jika sudah ada via DynamicEntityResolver)
                     $rawKelas = trim($row[51] ?? '');
+                    $ketKelas = trim($row[52] ?? '');
                     if ($rawKelas === '#N/A' || $rawKelas === '') {
                         $rawKelas = 'Kelas Belum Ditentukan';
                     }
 
                     $kelasId = null;
                     if ($unitId) {
+                        $resolver = app(\App\Services\Imports\DynamicEntityResolver::class);
+                        $curBase = preg_replace('/^kelas\s+/i', '', $rawKelas);
+                        $realCandidates = [];
+                        if ($ketKelas !== '' && $ketKelas !== '-' && $ketKelas !== '#N/A') {
+                            if ($curBase !== '' && ! preg_match('/^\d/', $ketKelas) && strcasecmp($curBase, $ketKelas) !== 0) {
+                                $realCandidates[] = $curBase . $ketKelas;
+                                $realCandidates[] = $curBase . ' ' . $ketKelas;
+                            }
+                            $realCandidates[] = $ketKelas;
+                        }
+                        $realCandidates[] = $rawKelas;
+
+                        foreach (array_unique($realCandidates) as $cand) {
+                            $resolved = $resolver->resolveKelas($cand, $unitId);
+                            if ($resolved && in_array(data_get($resolved->metadata, 'source'), ['gdrive_master_data_2026', 'sipdei_sync'], true)) {
+                                $kelasId = $resolved->id;
+                                break;
+                            }
+                        }
+                    }
+
+                    if ($unitId && ! $kelasId) {
                         $kelasKey = $unitId . '_' . $rawKelas;
                         if (isset($classesCache[$kelasKey])) {
                             $kelasId = $classesCache[$kelasKey];

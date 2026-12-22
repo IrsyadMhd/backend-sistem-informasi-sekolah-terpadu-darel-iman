@@ -9,6 +9,18 @@ class LmsRaporResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
+        $siswa = $this->siswa;
+        $meta = is_array($siswa?->metadata) ? $siswa->metadata : [];
+        $gate = is_array($siswa?->portal_gate_snapshot) ? $siswa->portal_gate_snapshot : [];
+        $resolvedNis = $siswa?->nis
+            ?: ($meta['pembiayaan']['nip_pembayaran'] ?? null)
+            ?: ($meta['no_pendaftaran'] ?? null)
+            ?: ($gate['sipdei_meta']['nis_pembayaran'] ?? null);
+        $rawGender = strtolower(trim((string) ($siswa?->jenis_kelamin ?? $siswa?->gender ?? '')));
+        $resolvedGender = in_array($rawGender, ['l', 'laki-laki', 'male', 'm', 'pria', 'putra'], true)
+            ? 'L'
+            : (in_array($rawGender, ['p', 'perempuan', 'female', 'f', 'wanita', 'putri'], true) ? 'P' : null);
+
         return [
             'id' => $this->id,
             'siswa_id' => $this->siswa_id,
@@ -19,11 +31,14 @@ class LmsRaporResource extends JsonResource
 
             // Relasi
             'siswa' => [
-                'id' => $this->siswa?->id,
-                'name' => $this->siswa?->full_name ?? $this->siswa?->name,
-                'full_name' => $this->siswa?->full_name ?? $this->siswa?->name,
-                'nisn' => $this->siswa?->nisn,
-                'nis' => $this->siswa?->nis,
+                'id' => $siswa?->id,
+                'name' => $siswa?->full_name ?? $siswa?->name,
+                'full_name' => $siswa?->full_name ?? $siswa?->name,
+                'nisn' => $siswa?->nisn,
+                'nis' => $resolvedNis,
+                'jenis_kelamin' => $resolvedGender,
+                'gender' => $resolvedGender,
+                'photo_url' => $siswa?->photo_url ?? $siswa?->avatar_url ?? $siswa?->foto ?? null,
             ],
             'kelas' => [
                 'id' => $this->kelas?->id,

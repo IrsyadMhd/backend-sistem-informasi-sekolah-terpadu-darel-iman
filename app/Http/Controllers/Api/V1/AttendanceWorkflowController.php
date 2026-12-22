@@ -825,8 +825,8 @@ class AttendanceWorkflowController extends Controller
 
         if ($isKepsekOrDivisi) {
             $unitIds = $this->accessScopeService->accessibleEducationUnits($user)->pluck('id')->filter()->values();
-            $studentIds = Student::whereIn('unit_id', $unitIds)->pluck('id');
             $classIds = \App\Models\Kelas::whereIn('unit_pendidikan_id', $unitIds)->pluck('id');
+            $studentIds = Student::whereIn('kelas_id', $classIds)->pluck('id');
         } else {
             $classIds = $this->access->homeroomClasses($user)->pluck('id');
             $studentIds = $this->access->homeroomStudentIds($user);
@@ -857,6 +857,7 @@ class AttendanceWorkflowController extends Controller
                     'wali_kelas' => $k->waliKelas ? ($k->waliKelas->nama_tampil ?? $k->waliKelas->nama_lengkap) : 'Belum Ditentukan',
                     'wali_kelas_niy' => $k->waliKelas?->niy ?? null,
                     'wali_kelas_photo' => $k->waliKelas?->foto ?? null,
+                    'wali_kelas_gender' => $k->waliKelas?->jenis_kelamin ?? null,
                     'mata_pelajaran' => $subjects,
                     'jumlah_siswa' => $k->siswa_count ?? 0,
                     'kapasitas' => $k->kapasitas ?? 0,

@@ -14,6 +14,11 @@ class EQuranSyncService
     protected string $baseUrl = 'https://equran.id/api/v2';
     protected string $doaApiUrl = 'https://equran.id/api/doa';
 
+    protected function httpClient()
+    {
+        return app()->isLocal() ? Http::withoutVerifying() : Http::withOptions([]);
+    }
+
     /**
      * Synchronize 114 Surahs from EQuran.id API to local database table quran_surahs.
      */
@@ -21,7 +26,7 @@ class EQuranSyncService
     {
         $count = 0;
         try {
-            $response = Http::withoutVerifying()
+            $response = $this->httpClient()
                 ->timeout(25)
                 ->retry(2, 500)
                 ->withHeaders([
@@ -115,7 +120,7 @@ class EQuranSyncService
 
         return \Illuminate\Support\Facades\Cache::remember("equran_surah_detail_{$nomor}", 86400, function () use ($nomor, $surah) {
             try {
-                $response = Http::withoutVerifying()->timeout(3)->get("{$this->baseUrl}/surat/{$nomor}");
+                $response = $this->httpClient()->timeout(3)->get("{$this->baseUrl}/surat/{$nomor}");
                 if ($response->successful()) {
                     $resData = $response->json()['data'] ?? null;
                     if ($resData) {
@@ -248,7 +253,7 @@ class EQuranSyncService
     {
         return Cache::remember('equran_provinsi_list', 86400, function () {
             try {
-                $response = Http::withoutVerifying()->timeout(5)->get("{$this->baseUrl}/shalat/provinsi");
+                $response = $this->httpClient()->timeout(5)->get("{$this->baseUrl}/shalat/provinsi");
                 if ($response->successful()) {
                     $res = $response->json();
                     if (isset($res['data']) && is_array($res['data']) && count($res['data']) > 0) {
@@ -286,7 +291,7 @@ class EQuranSyncService
     public function getKabkotaList(string $provinsi): array
     {
         try {
-            $response = Http::withoutVerifying()->timeout(5)
+            $response = $this->httpClient()->timeout(5)
                 ->post("{$this->baseUrl}/shalat/kabkota", ['provinsi' => $provinsi]);
             if ($response->successful()) {
                 $res = $response->json();
@@ -373,7 +378,7 @@ class EQuranSyncService
         $tahun = $tahun ? (int)$tahun : (int)date('Y');
 
         try {
-            $response = Http::withoutVerifying()->timeout(6)
+            $response = $this->httpClient()->timeout(6)
                 ->post("{$this->baseUrl}/shalat", [
                     'provinsi' => $provinsi,
                     'kabkota' => $kabkota,
@@ -557,7 +562,7 @@ class EQuranSyncService
     {
         $dataToSync = [];
         try {
-            $response = Http::withoutVerifying()->timeout(10)->get($this->doaApiUrl);
+            $response = $this->httpClient()->timeout(10)->get($this->doaApiUrl);
             if ($response->successful()) {
                 $res = $response->json();
                 $dataToSync = is_array($res) ? ($res['data'] ?? $res) : [];
@@ -679,7 +684,7 @@ class EQuranSyncService
     {
         return Cache::remember('equran_remote_doa_catalog', 3600, function () {
             try {
-                $response = Http::withoutVerifying()->timeout(10)->get($this->doaApiUrl);
+                $response = $this->httpClient()->timeout(10)->get($this->doaApiUrl);
                 if ($response->successful()) {
                     $payload = $response->json();
                     $items = is_array($payload) ? ($payload['data'] ?? $payload) : [];
@@ -703,7 +708,7 @@ class EQuranSyncService
     public function importRemoteDoa(int $id): array
     {
         try {
-            $response = Http::withoutVerifying()->timeout(10)->get("{$this->doaApiUrl}/{$id}");
+            $response = $this->httpClient()->timeout(10)->get("{$this->doaApiUrl}/{$id}");
             $payload = $response->successful() ? $response->json() : null;
             $item = is_array($payload) ? ($payload['data'] ?? $payload) : null;
 

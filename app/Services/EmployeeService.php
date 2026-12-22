@@ -22,6 +22,42 @@ class EmployeeService
         $this->employeeRepository = $employeeRepository;
     }
 
+    public function getSummaryCounts(array $filters = []): array
+    {
+        $query = Employee::query();
+
+        if (! empty($filters['unit_id']) && $filters['unit_id'] !== 'all') {
+            $query->where('unit_id', $filters['unit_id']);
+        } elseif (array_key_exists('allowed_unit_ids', $filters) && is_array($filters['allowed_unit_ids'])) {
+            $query->whereIn('unit_id', $filters['allowed_unit_ids']);
+        }
+
+        if (! empty($filters['exclude_restricted_roles'])) {
+            $query->whereDoesntHave('position', function ($q) {
+                $q->whereIn('level_jabatan', [1, 2, 7])
+                    ->orWhere('satuan_kerja', 'Pengurus')
+                    ->orWhere('satuan_kerja', 'Bidang Pendidikan');
+            });
+            $query->whereDoesntHave('user.roles', function ($q) {
+                $q->whereIn('name', [
+                    'Super Admin', 'super_admin', 'superadmin', 'Admin', 'admin', 'administrator',
+                    'Operator', 'operator', 'operator_sekolah', 'Pengurus Yayasan', 'pengurus_yayasan',
+                    'Yayasan', 'yayasan', 'Ketua Yayasan', 'ketua_yayasan', 'Sekretaris Yayasan',
+                    'sekretaris_yayasan', 'Bendahara Yayasan', 'bendahara_yayasan',
+                    'Divisi Pendidikan', 'divisi_pendidikan', 'Kepala Bidang Pendidikan', 'kepala_bidang_pendidikan',
+                ]);
+            });
+        }
+
+        $total = (clone $query)->count();
+        $aktif = (clone $query)->where('status', 'Aktif')->count();
+
+        return [
+            'total_pegawai' => $total,
+            'total_aktif' => $aktif,
+        ];
+    }
+
     public function getDashboardStats(array $filters = [])
     {
         $query = Employee::query();
@@ -235,14 +271,23 @@ class EmployeeService
             return ! $guruCandidates->contains('id', $emp->id);
         });
 
-        // 1. Top 3 Pegawai (Non-Guru / Tendik) berdasarkan Indeks Disiplin & Presensi (Mulai dari 0)
-        $rankedPegawai = $nonGuruCandidates->map(function ($emp) {
-            $empAttendance = \App\Models\Attendance::where('employee_id', $emp->id)->get();
-            $attCount = $empAttendance->count();
+        // 1. Top 3 Pegawai (Non-Guru / Tendik) berdasarkan Indeks Disiplin & Presensi (Batch 1 query, tanpa N+1)
+        $nonGuruIds = $nonGuruCandidates->pluck('id')->all();
+        $attendanceStatsByEmp = ! empty($nonGuruIds)
+            ? \App\Models\Attendance::whereIn('employee_id', $nonGuruIds)
+                ->selectRaw("employee_id, COUNT(*) as total_cnt, SUM(CASE WHEN status IN ('HADIR','present','HADIR_TEPAT_WAKTU','hadir') THEN 1 ELSE 0 END) as hadir_cnt, SUM(CASE WHEN status = 'TERLAMBAT' THEN 1 ELSE 0 END) as terlambat_cnt, SUM(CASE WHEN status IN ('ALPHA','alpa','absent') THEN 1 ELSE 0 END) as alpa_cnt")
+                ->groupBy('employee_id')
+                ->get()
+                ->keyBy('employee_id')
+            : collect();
+
+        $rankedPegawai = $nonGuruCandidates->map(function ($emp) use ($attendanceStatsByEmp) {
+            $stat = $attendanceStatsByEmp->get($emp->id);
+            $attCount = (int) ($stat->total_cnt ?? 0);
             if ($attCount > 0) {
-                $hadir = $empAttendance->whereIn('status', ['HADIR', 'present', 'HADIR_TEPAT_WAKTU', 'hadir'])->count();
-                $terlambat = $empAttendance->where('status', 'TERLAMBAT')->count();
-                $alpa = $empAttendance->whereIn('status', ['ALPHA', 'alpa', 'absent'])->count();
+                $hadir = (int) ($stat->hadir_cnt ?? 0);
+                $terlambat = (int) ($stat->terlambat_cnt ?? 0);
+                $alpa = (int) ($stat->alpa_cnt ?? 0);
                 $basePct = round(($hadir / $attCount) * 100, 1);
                 $score = max(0, min(100, round($basePct - ($terlambat * 0.5) - ($alpa * 2.0), 1)));
                 $hasAttendance = true;
@@ -282,10 +327,26 @@ class EmployeeService
             return strcasecmp($a['nama_lengkap'], $b['nama_lengkap']);
         })->values()->take(3);
 
-        // 2. Top 3 Guru berdasarkan Beban Jam Mengajar & Keaktifan Pembelajaran (Mulai dari 0)
-        $rankedGuru = $guruCandidates->map(function ($guru) {
-            $scheduleHours = \App\Models\ClassSchedule::where('employee_id', $guru->id)->where('is_active', true)->count() * 2;
-            $teachingHours = \Illuminate\Support\Facades\DB::table('employee_teachings')->where('employee_id', $guru->id)->count() * 4;
+        // 2. Top 3 Guru berdasarkan Beban Jam Mengajar & Keaktifan Pembelajaran (Batch 2 query, tanpa N+1)
+        $guruIds = $guruCandidates->pluck('id')->all();
+        $scheduleCountsByGuru = ! empty($guruIds)
+            ? \App\Models\ClassSchedule::whereIn('employee_id', $guruIds)
+                ->where('is_active', true)
+                ->selectRaw('employee_id, COUNT(*) as cnt')
+                ->groupBy('employee_id')
+                ->pluck('cnt', 'employee_id')
+            : collect();
+        $teachingCountsByGuru = ! empty($guruIds)
+            ? \Illuminate\Support\Facades\DB::table('employee_teachings')
+                ->whereIn('employee_id', $guruIds)
+                ->selectRaw('employee_id, COUNT(*) as cnt')
+                ->groupBy('employee_id')
+                ->pluck('cnt', 'employee_id')
+            : collect();
+
+        $rankedGuru = $guruCandidates->map(function ($guru) use ($scheduleCountsByGuru, $teachingCountsByGuru) {
+            $scheduleHours = ((int) ($scheduleCountsByGuru[$guru->id] ?? 0)) * 2;
+            $teachingHours = ((int) ($teachingCountsByGuru[$guru->id] ?? 0)) * 4;
             $totalJp = max($scheduleHours, $teachingHours);
 
             if ($totalJp > 0) {
@@ -310,7 +371,7 @@ class EmployeeService
                 'niy' => $guru->niy,
                 'foto' => $guru->foto,
                 'jabatan_name' => $guru->position?->name ?? data_get($guru->metadata, 'role', 'Guru Mata Pelajaran'),
-                'unit_name' => $guru->unit?->name ?? 'SIT',
+                'unit_name' => $guru->unit?->name ?? 'Unit Sekolah',
                 'jenis_kelamin' => $guru->jenis_kelamin,
                 'status' => $guru->status,
                 'jam_mengajar' => $totalJp,

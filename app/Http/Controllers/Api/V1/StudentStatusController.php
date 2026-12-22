@@ -324,7 +324,7 @@ class StudentStatusController extends Controller
             return response()->json([
                 'success' => false,
                 'status' => 'error',
-                'message' => 'Payload data impor tidak boleh kosong.',
+                'message' => 'Data impor tidak boleh kosong.',
             ], 422);
         }
 

@@ -165,6 +165,19 @@ class KepalaSekolahDashboardService
             $classQuery->where('unit_pendidikan_id', $targetUnitId);
         }
 
+        if (Schema::hasTable('employees')) {
+            if (Schema::hasColumn('employees', 'status')) {
+                $employeeQuery->where(function ($q) {
+                    $q->whereIn('status', ['Aktif', 'aktif', 'active', 'Tetap'])
+                      ->orWhereNull('status');
+                });
+            } elseif (Schema::hasColumn('employees', 'is_active')) {
+                $employeeQuery->where(function ($q) {
+                    $q->where('is_active', true)->orWhereNull('is_active');
+                });
+            }
+        }
+
         $totalSiswa = (clone $studentQuery)->where(function ($q) {
             $q->where('is_active', true)->orWhereNull('is_active');
         })->count();
@@ -621,7 +634,7 @@ class KepalaSekolahDashboardService
                 });
             }
 
-            $items = $prestasiQuery->latest('tanggal_prestasi')->limit(30)->get();
+            $items = $prestasiQuery->latest('tanggal_prestasi')->limit(50)->get();
 
             $unitFallback = $unit ? ($unit->name ?? $unit->nama) : '-';
 
@@ -630,8 +643,8 @@ class KepalaSekolahDashboardService
                 'id_siswa' => $p->id_siswa,
                 'nama_siswa' => $p->siswa?->full_name ?? 'Siswa',
                 'nis' => $p->siswa?->nis ?? '-',
-                'avatar_url' => $p->siswa?->avatar_url ?? null,
-                'gender' => $p->siswa?->gender ?? 'male',
+                'avatar_url' => $p->siswa?->photo_url ?? $p->siswa?->avatar_url ?? $p->siswa?->foto ?? null,
+                'gender' => $this->normalizeGender($p->siswa?->gender ?? $p->siswa?->jenis_kelamin ?? null),
                 'unit_nama' => $p->siswa?->educationUnit?->name ?? $p->siswa?->educationUnit?->nama ?? $p->data_tambahan['unit_name'] ?? $unitFallback,
                 'kelas_nama' => $p->siswa?->kelas?->nama_kelas ?? $p->data_tambahan['kelas_name'] ?? 'Kelas',
                 'jenis_prestasi' => $p->jenis_prestasi,
@@ -708,7 +721,8 @@ class KepalaSekolahDashboardService
                         || stripos((string) ($emp->position?->name ?? ''), 'pendidik') !== false
                     );
                     $posName = $emp->position?->name ?? $emp->user?->roles?->first()?->name ?? ($isGuru ? 'Tenaga Pendidik / Guru' : ($emp->status_pegawai ?? 'Tenaga Kependidikan'));
-                    $isFemale = ($emp->jenis_kelamin === 'P' || $emp->jenis_kelamin === 'female' || str_contains(strtolower($uName), 'ustadzah') || str_contains(strtolower($uName), 'siti') || str_contains(strtolower($uName), 'rahma') || str_contains(strtolower($uName), 'ibu'));
+                    $rawGender = $emp->jenis_kelamin ?? $emp->gender ?? $emp->user?->gender ?? null;
+                    $isFemale = $this->isFemaleGender($rawGender);
 
                     $uid = $emp->user_id;
                     $lastLoginTime = null;
@@ -763,7 +777,7 @@ class KepalaSekolahDashboardService
                         'email' => $emp->email ?? $emp->user?->email ?? '—',
                         'phone' => $emp->no_hp ?? $emp->phone ?? '—',
                         'avatar_url' => $emp->photo_url ?? $emp->avatar_url ?? $emp->foto ?? $emp->user?->avatar_url ?? null,
-                        'gender' => $isFemale ? 'female' : 'male',
+                        'gender' => $this->normalizeGender($rawGender),
                     ];
                 })
                 ->sort(function ($a, $b) {
@@ -789,7 +803,10 @@ class KepalaSekolahDashboardService
                 ->select(
                     'login_events.id',
                     'users.name as user_name',
+                    'users.metadata as user_metadata',
                     'employees.nama_lengkap as emp_name',
+                    'employees.jenis_kelamin as emp_gender',
+                    'employees.foto as emp_foto',
                     'positions.name as role_name',
                     'login_events.portal_type',
                     'login_events.login_method',
@@ -821,7 +838,10 @@ class KepalaSekolahDashboardService
                     ->select(
                         'login_events.id',
                         'users.name as user_name',
+                        'users.metadata as user_metadata',
                         'employees.nama_lengkap as emp_name',
+                        'employees.jenis_kelamin as emp_gender',
+                        'employees.foto as emp_foto',
                         'positions.name as role_name',
                         'login_events.portal_type',
                         'login_events.login_method',
@@ -845,11 +865,14 @@ class KepalaSekolahDashboardService
                 $posName = $log->role_name ?: 'Pengguna Sistem';
                 $cTime = \Carbon\Carbon::parse($log->created_at);
                 $portalLabel = ucfirst($log->portal_type ?? 'portal');
+                $uMeta = is_string($log->user_metadata) ? (json_decode($log->user_metadata, true) ?: []) : (is_array($log->user_metadata) ? $log->user_metadata : []);
                 return [
                     'id' => 'log-' . $log->id,
                     'user' => $uName,
                     'nama' => $uName,
                     'role' => $posName,
+                    'gender' => $this->normalizeGender($log->emp_gender ?? ($uMeta['gender'] ?? $uMeta['jenis_kelamin'] ?? null)),
+                    'avatar_url' => $log->emp_foto ?? ($uMeta['avatar_url'] ?? $uMeta['photo_url'] ?? $uMeta['foto'] ?? null),
                     'type' => 'login',
                     'action' => 'Login sukses ke ' . $portalLabel . ($log->ip_address ? ' (' . $log->ip_address . ')' : ''),
                     'time' => $cTime->diffForHumans(),
@@ -874,6 +897,9 @@ class KepalaSekolahDashboardService
 
             if (! empty($targetUnitId)) {
                 $stListQuery->where('unit_id', $targetUnitId);
+            }
+            if (! empty($filters['kelas_id']) && $filters['kelas_id'] !== 'all') {
+                $stListQuery->where('kelas_id', $filters['kelas_id']);
             }
             $stList = $stListQuery->with(['educationUnit', 'kelas', 'parent'])->get();
 
@@ -987,7 +1013,7 @@ class KepalaSekolahDashboardService
                         'no_hp_ortu' => $parentPhone,
                         'keterangan' => $keterangan,
                         'avatar_url' => $st->photo_url ?? $st->avatar_url ?? $st->foto ?? null,
-                        'gender' => $st->gender ?? 'male',
+                        'gender' => $this->normalizeGender($st->gender ?? $st->jenis_kelamin ?? null),
                     ];
                 })
                 ->sortBy(fn ($s) => match ($s['status']) {
@@ -1058,10 +1084,10 @@ class KepalaSekolahDashboardService
                     $roleType = $isGuru ? 'Guru' : 'Tendik';
                     $positionName = $emp->position?->name ?? $emp->status_pegawai ?? ($isGuru ? 'Tenaga Pendidik' : 'Tenaga Kependidikan');
 
-                    $status = 'Hadir';
+                    $status = 'Alfa';
                     $waktu = '—';
                     $keterangan = '—';
-                    $lokasi = 'SIMS Madrasah';
+                    $lokasi = '—';
 
                     if ($isRangeMode) {
                         $records = $empAttRecords->get($emp->id, collect());
@@ -1084,7 +1110,7 @@ class KepalaSekolahDashboardService
                             } else {
                                 $keterangan = $rawKet ?: ($rawStatus === 'TERLAMBAT' ? 'Hadir Terlambat' : 'Hadir Tepat Waktu');
                             }
-                            $lokasi = $att->location ?? 'Gerbang Utama';
+                            $lokasi = $att->location ?: ($unitNama ?: 'Gerbang Utama');
                             $empHadirCount++;
                         } elseif (
                             in_array($rawStatus, ['DINAS_LUAR', 'IZIN_DINAS', 'DINAS']) 
@@ -1283,15 +1309,16 @@ class KepalaSekolahDashboardService
             if ($isOnline) {
                 $lastSeen = $isCurrentUser ? 'Aktif sekarang' : 'Login ' . $lastLoginTime->diffForHumans();
             } elseif ($lastLoginTime) {
-                $lastSeen = 'Offline (Login ' . $lastLoginTime->diffForHumans() . ')';
+                $lastSeen = 'Luring (Login ' . $lastLoginTime->diffForHumans() . ')';
             } else {
-                $lastSeen = 'Offline';
+                $lastSeen = 'Luring';
             }
 
             $nipDisplay = $emp?->niy ? 'NIY. ' . $emp->niy : ($emp?->nik ? 'NIK. ' . $emp->nik : '-');
             $namaPengurus = $emp?->nama_lengkap ?? $userObj?->name ?? $item['jabatan'];
             $emailPengurus = $emp?->email ?? $userObj?->email ?? '-';
             $phonePengurus = $emp?->no_hp ?? $userObj?->phone ?? '-';
+            $uMeta = is_array($userObj?->metadata) ? $userObj->metadata : [];
 
             $pengurusYayasan[] = [
                 'id' => $item['id'],
@@ -1305,8 +1332,8 @@ class KepalaSekolahDashboardService
                 'is_online' => $isOnline,
                 'last_seen' => $lastSeen,
                 'last_login_at' => $lastLoginTime ? $lastLoginTime->toIso8601String() : null,
-                'gender' => $item['gender'],
-                'avatar_url' => $emp?->foto ?? $emp?->avatar_url ?? $userObj?->avatar_url ?? null,
+                'gender' => $this->normalizeGender($emp?->jenis_kelamin ?? ($uMeta['gender'] ?? $uMeta['jenis_kelamin'] ?? null)),
+                'avatar_url' => $emp?->foto ?? ($uMeta['avatar_url'] ?? $uMeta['photo_url'] ?? $uMeta['foto'] ?? null),
                 'badge_variant' => $item['badge_variant'],
                 'role_code' => $item['role_code'],
             ];
@@ -1325,7 +1352,6 @@ class KepalaSekolahDashboardService
                 })
                 ->with(['kelas'])
                 ->orderBy('full_name')
-                ->limit(100)
                 ->get()
                 ->map(function ($st) {
                     $name = $st->full_name ?? $st->name ?? 'Siswa';
@@ -1336,7 +1362,10 @@ class KepalaSekolahDashboardService
                         'name' => $name,
                         'id_num' => $nisn,
                         'extra' => $kelas,
+                        'kelas_id' => $st->kelas_id ? (string) $st->kelas_id : null,
                         'status' => $st->status ?? 'Aktif',
+                        'gender' => $this->normalizeGender($st->gender ?? $st->jenis_kelamin ?? null),
+                        'avatar_url' => $st->photo_url ?? $st->avatar_url ?? $st->foto ?? null,
                     ];
                 })
                 ->values()
@@ -1355,20 +1384,22 @@ class KepalaSekolahDashboardService
                             ->orWhere('name', $like, '%Pendidik%');
                       });
                 })
-                ->with(['position'])
+                ->with(['position', 'user:id,metadata'])
                 ->orderBy('nama_lengkap')
-                ->limit(100)
                 ->get()
                 ->map(function ($emp) {
                     $name = $emp->nama_lengkap ?? $emp->name ?? 'Guru';
                     $nip = $emp->nuptk ? 'NUPTK. ' . $emp->nuptk : ($emp->niy ? 'NIY. ' . $emp->niy : ($emp->nik ? 'NIK. ' . $emp->nik : 'ID: -'));
                     $pos = $emp->position?->name ?? $emp->status_pegawai ?? 'Tenaga Pendidik';
+                    $uMeta = is_array($emp->user?->metadata) ? $emp->user->metadata : [];
                     return [
                         'id' => (string) $emp->id,
                         'name' => $name,
                         'id_num' => $nip,
                         'extra' => $pos,
                         'status' => $emp->status ?? 'Aktif',
+                        'gender' => $this->normalizeGender($emp->jenis_kelamin ?? ($uMeta['gender'] ?? $uMeta['jenis_kelamin'] ?? null)),
+                        'avatar_url' => $emp->foto ?? ($uMeta['avatar_url'] ?? $uMeta['photo_url'] ?? $uMeta['foto'] ?? null),
                     ];
                 })
                 ->values()
@@ -1390,20 +1421,22 @@ class KepalaSekolahDashboardService
                             ->orWhere('name', $like, '%Pendidik%');
                       });
                 })
-                ->with(['position'])
+                ->with(['position', 'user:id,metadata'])
                 ->orderBy('nama_lengkap')
-                ->limit(100)
                 ->get()
                 ->map(function ($emp) {
                     $name = $emp->nama_lengkap ?? $emp->name ?? 'Tendik';
                     $nik = $emp->nik ? 'NIK. ' . $emp->nik : ($emp->niy ? 'NIY. ' . $emp->niy : ($emp->nuptk ? 'NUPTK. ' . $emp->nuptk : 'ID: -'));
                     $pos = $emp->position?->name ?? $emp->status_pegawai ?? 'Tenaga Kependidikan / Administrasi';
+                    $uMeta = is_array($emp->user?->metadata) ? $emp->user->metadata : [];
                     return [
                         'id' => (string) $emp->id,
                         'name' => $name,
                         'id_num' => $nik,
                         'extra' => $pos,
                         'status' => $emp->status ?? 'Aktif',
+                        'gender' => $this->normalizeGender($emp->jenis_kelamin ?? ($uMeta['gender'] ?? $uMeta['jenis_kelamin'] ?? null)),
+                        'avatar_url' => $emp->foto ?? ($uMeta['avatar_url'] ?? $uMeta['photo_url'] ?? $uMeta['foto'] ?? null),
                     ];
                 })
                 ->values()
@@ -1413,20 +1446,22 @@ class KepalaSekolahDashboardService
         $tablePegawai = [];
         if (Schema::hasTable('employees')) {
             $tablePegawai = (clone $employeeQuery)
-                ->with(['position'])
+                ->with(['position', 'user:id,metadata'])
                 ->orderBy('nama_lengkap')
-                ->limit(100)
                 ->get()
                 ->map(function ($emp) {
                     $name = $emp->nama_lengkap ?? $emp->name ?? 'Pegawai';
                     $nik = $emp->nik ? 'NIK. ' . $emp->nik : ($emp->niy ? 'NIY. ' . $emp->niy : ($emp->nuptk ? 'NUPTK. ' . $emp->nuptk : 'ID: -'));
                     $pos = $emp->position?->name ?? $emp->status_pegawai ?? 'Staf / Tenaga Kependidikan';
+                    $uMeta = is_array($emp->user?->metadata) ? $emp->user->metadata : [];
                     return [
                         'id' => (string) $emp->id,
                         'name' => $name,
                         'id_num' => $nik,
                         'extra' => $pos,
                         'status' => $emp->status ?? 'Aktif',
+                        'gender' => $this->normalizeGender($emp->jenis_kelamin ?? ($uMeta['gender'] ?? $uMeta['jenis_kelamin'] ?? null)),
+                        'avatar_url' => $emp->foto ?? ($uMeta['avatar_url'] ?? $uMeta['photo_url'] ?? $uMeta['foto'] ?? null),
                     ];
                 })
                 ->values()
@@ -1439,7 +1474,6 @@ class KepalaSekolahDashboardService
                 ->with(['waliKelas'])
                 ->withCount(['siswa'])
                 ->orderBy('nama_kelas')
-                ->limit(100)
                 ->get()
                 ->map(function ($k) {
                     $wali = $k->waliKelas?->nama_lengkap ?? $k->waliKelas?->name ?? 'Belum Ditentukan';
@@ -1509,7 +1543,7 @@ class KepalaSekolahDashboardService
                 'fullday_trend' => $fulldayTrend,
                 'pesantren_trend' => $pesantrenTrend,
                 'unit_schedule_type' => $isPesantren ? 'pesantren' : 'fullday',
-                'schedule_label' => $isPesantren ? 'Pondok Pesantren (Senin - Sabtu)' : 'Fullday School (Senin - Jumat)',
+                'schedule_label' => $isPesantren ? 'Pondok Pesantren (Senin - Sabtu)' : 'Program Reguler (Senin - Jumat)',
             ],
             'tables' => [
                 'announcements' => $recentAnnouncements,
@@ -1537,7 +1571,35 @@ class KepalaSekolahDashboardService
                 'missed_count' => collect($todaySessions)->where('status', 'missed')->count(),
                 'substituted_count' => collect($todaySessions)->where('kbm_status', 'substituted')->count(),
             ],
+            'filters_meta' => [
+                'kelas_options' => collect($tableKelas)->map(fn ($k) => [
+                    'id' => $k['id'],
+                    'name' => $k['name'],
+                ])->values()->all(),
+                'selected_kelas_id' => $filters['kelas_id'] ?? 'all',
+            ],
             'alerts' => [],
         ];
+    }
+
+    private function isFemaleGender(?string $value): bool
+    {
+        $norm = strtolower(trim((string) $value));
+        return in_array($norm, ['p', 'female', 'perempuan', 'wanita', 'f'], true);
+    }
+
+    private function normalizeGender(?string $value): ?string
+    {
+        $norm = strtolower(trim((string) $value));
+        if ($norm === '') {
+            return null;
+        }
+        if (in_array($norm, ['p', 'female', 'perempuan', 'wanita', 'f'], true)) {
+            return 'female';
+        }
+        if (in_array($norm, ['l', 'male', 'laki-laki', 'laki', 'pria', 'm'], true)) {
+            return 'male';
+        }
+        return null;
     }
 }

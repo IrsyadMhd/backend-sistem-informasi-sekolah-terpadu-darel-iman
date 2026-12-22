@@ -365,6 +365,7 @@ class AchievementReportService
             'report' => [
                 'title' => 'Laporan Rekapitulasi Prestasi Siswa',
                 'description' => 'Rekapitulasi capaian prestasi siswa per Unit Pendidikan, Kepala Sekolah, dan Divisi Pendidikan Yayasan.',
+                'unit_name' => count($unitRecaps) === 1 ? ($unitRecaps[0]['unit_name'] ?? null) : null,
                 'period' => [
                     'label' => $period['label'],
                     'start_date' => $period['start_date'],

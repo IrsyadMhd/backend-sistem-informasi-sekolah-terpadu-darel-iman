@@ -883,7 +883,7 @@ class StudentController extends Controller
         if (! is_array($rows) || empty($rows)) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Payload data impor siswa tidak boleh kosong.',
+                'message' => 'Data impor siswa tidak boleh kosong.',
             ], 422);
         }
 

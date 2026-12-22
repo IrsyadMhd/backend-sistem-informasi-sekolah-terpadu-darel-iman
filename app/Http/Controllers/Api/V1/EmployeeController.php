@@ -99,7 +99,7 @@ class EmployeeController extends Controller
         $perPage = (int) $request->get('per_page', 15);
 
         $result = $this->employeeService->list($filters, $perPage);
-        $empStats = $this->employeeService->getDashboardStats($filters);
+        $empStats = $this->employeeService->getSummaryCounts($filters);
         $payload = is_object($result) && method_exists($result, 'toArray') ? $result->toArray() : (array) $result;
         $payload['summary'] = [
             'total' => (int) ($empStats['total_pegawai'] ?? ($payload['total'] ?? 0)),
@@ -502,7 +502,7 @@ class EmployeeController extends Controller
         if (! is_array($rows) || empty($rows)) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Payload data impor pegawai tidak boleh kosong atau format berkas tidak sesuai.',
+                'message' => 'Data impor pegawai tidak boleh kosong atau format berkas tidak sesuai.',
             ], 422);
         }
 

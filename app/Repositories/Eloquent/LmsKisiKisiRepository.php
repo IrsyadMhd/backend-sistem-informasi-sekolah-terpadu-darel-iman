@@ -262,8 +262,8 @@ class LmsKisiKisiRepository implements LmsKisiKisiRepositoryInterface
         $nonaktif = (clone $query)->where('status', false)->count();
         $totalSoalTarget = (clone $query)->sum('jumlah_soal');
         $uhCount = (clone $query)->where('jenis_ujian', 'UH')->count();
-        $ptsCount = (clone $query)->whereIn('jenis_ujian', ['PTS', 'UTS'])->count();
-        $pasCount = (clone $query)->whereIn('jenis_ujian', ['PAS', 'UAS'])->count();
+        $ptsCount = (clone $query)->whereIn('jenis_ujian', ['PTS', 'UTS', 'STS'])->count();
+        $pasCount = (clone $query)->whereIn('jenis_ujian', ['PAS', 'UAS', 'SAS'])->count();
 
         return [
             'total' => $total,
