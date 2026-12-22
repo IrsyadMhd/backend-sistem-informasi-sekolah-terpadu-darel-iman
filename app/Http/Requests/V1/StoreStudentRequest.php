@@ -69,7 +69,11 @@ class StoreStudentRequest extends FormRequest
             ];
             foreach ($emptyToNullKeys as $key) {
                 if (array_key_exists($key, $meta)) {
-                    $val = is_string($meta[$key]) ? trim($meta[$key]) : $meta[$key];
+                    if ($key === 'sekolah_asal' && is_array($meta[$key])) {
+                        $val = trim((string) ($meta[$key]['nama'] ?? ''));
+                    } else {
+                        $val = is_string($meta[$key]) ? trim($meta[$key]) : $meta[$key];
+                    }
                     $meta[$key] = ($val === '' || $val === '-' || $val === 'undefined' || $val === 'null') ? null : $val;
                 }
             }

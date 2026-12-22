@@ -538,7 +538,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/employees/import-template', [EmployeeController::class, 'template'])
         ->middleware('permission:employee.view|employee.view_all|sistem.master_data');
     Route::get('/employees', [EmployeeController::class, 'index'])
-        ->middleware('permission:employee.view|employee.view_all|foundation.employee.view|sistem.master_data|attendance_permission.view|lesson_attendance.view|teacher.attendance.view');
+        ->middleware('permission:employee.view|employee.view_all|foundation.employee.view|sistem.master_data|attendance_permission.view|lesson_attendance.view|teacher.attendance.view|dashboard.waka-kurikulum.view|dashboard.waka-kesiswaan.view|academic.subject.view|academic.view');
     Route::get('/employees/{employee}', [EmployeeController::class, 'show'])
         ->middleware('permission:employee.view|employee.view_all|foundation.employee.view|sistem.master_data');
 
@@ -1109,10 +1109,10 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Gate Attendance (Absensi Kedatangan & Pulang Sekolah)
     Route::prefix('gate-attendance')->group(function () {
-        Route::get('/logs', [GateAttendanceController::class, 'index'])->middleware('can:gate_attendance.view');
-        Route::get('/stats', [GateAttendanceController::class, 'stats'])->middleware('can:gate_attendance.view');
-        Route::get('/schedule-config', [GateAttendanceController::class, 'getScheduleConfig'])->middleware('permission:gate_attendance.config|gate_attendance.view');
-        Route::get('/schedule-config/all', [GateAttendanceController::class, 'getAllScheduleConfigs'])->middleware('permission:gate_attendance.config|gate_attendance.view');
+        Route::get('/logs', [GateAttendanceController::class, 'index'])->middleware('permission:gate_attendance.view|attendance.view|dashboard.waka-kesiswaan.view');
+        Route::get('/stats', [GateAttendanceController::class, 'stats'])->middleware('permission:gate_attendance.view|attendance.view|dashboard.waka-kesiswaan.view');
+        Route::get('/schedule-config', [GateAttendanceController::class, 'getScheduleConfig'])->middleware('permission:gate_attendance.config|gate_attendance.view|attendance.view|dashboard.waka-kesiswaan.view');
+        Route::get('/schedule-config/all', [GateAttendanceController::class, 'getAllScheduleConfigs'])->middleware('permission:gate_attendance.config|gate_attendance.view|attendance.view|dashboard.waka-kesiswaan.view');
         Route::post('/schedule-config', [GateAttendanceController::class, 'saveScheduleConfig'])->middleware('can:gate_attendance.config');
         Route::post('/scan-in', [GateAttendanceController::class, 'scanCheckIn'])->middleware('can:gate_attendance.scan');
         Route::post('/scan-out', [GateAttendanceController::class, 'scanCheckOut'])->middleware('can:gate_attendance.scan');
@@ -1490,6 +1490,7 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('/children/{studentId}/tahfizh-achievement', [ParentWorshipInputController::class, 'tahfizhSummary'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent', 'child.portal.gate']);
             Route::get('/student-notes', [StudentParentPortalController::class, 'studentNotes'])->middleware('child.portal.gate');
             Route::post('/student-notes/{id}/sign', [StudentParentPortalController::class, 'signStudentNote'])->middleware(['role:Orang Tua|orang_tua|orang-tua|Orangtua|Wali Murid|parent', 'child.portal.gate']);
+            Route::get('/discipline', [StudentParentPortalController::class, 'disciplineSummary'])->middleware('child.portal.gate');
             Route::get('/discipline-summary', [StudentParentPortalController::class, 'disciplineSummary'])->middleware('child.portal.gate');
             Route::get('/children/{studentId}/discipline-summary', [StudentParentPortalController::class, 'disciplineSummary'])->middleware('child.portal.gate');
             Route::get('/achievements', [StudentParentPortalController::class, 'achievements'])->middleware('child.portal.gate');

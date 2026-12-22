@@ -25,7 +25,7 @@ class LmsRaporRepository implements LmsRaporRepositoryInterface
             'semester',
             'tahunAjaran',
             'waliKelas',
-        ]);
+        ])->whereHas('siswa');
 
         if (! empty($filters['with_trashed'])) {
             $query->withTrashed();
@@ -35,12 +35,12 @@ class LmsRaporRepository implements LmsRaporRepositoryInterface
             $search = $filters['search'];
             $query->where(function ($q) use ($search) {
                 $q->whereHas('siswa', function ($qSiswa) use ($search) {
-                    $qSiswa->where('full_name', 'like', "%{$search}%")
-                        ->orWhere('nisn', 'like', "%{$search}%")
-                        ->orWhere('nis', 'like', "%{$search}%");
+                    $qSiswa->where('full_name', 'ilike', "%{$search}%")
+                        ->orWhere('nisn', 'ilike', "%{$search}%")
+                        ->orWhere('nis', 'ilike', "%{$search}%");
                 })
                     ->orWhereHas('kelas', function ($qKelas) use ($search) {
-                        $qKelas->where('nama_kelas', 'like', "%{$search}%");
+                        $qKelas->where('nama_kelas', 'ilike', "%{$search}%");
                     });
             });
         }
@@ -82,7 +82,7 @@ class LmsRaporRepository implements LmsRaporRepositoryInterface
             'semester',
             'tahunAjaran',
             'waliKelas',
-        ]);
+        ])->whereHas('siswa');
 
         if ($withTrashed) {
             $query->withTrashed();

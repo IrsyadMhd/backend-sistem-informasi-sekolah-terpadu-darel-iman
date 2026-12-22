@@ -153,3 +153,4 @@ class MonitorDormitoryPermitDeadlines extends Command
         return array_values(array_unique(array_filter($userIds)));
     }
 }
+

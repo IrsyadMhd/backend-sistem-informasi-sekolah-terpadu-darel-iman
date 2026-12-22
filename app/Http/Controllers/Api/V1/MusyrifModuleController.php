@@ -1087,8 +1087,10 @@ class MusyrifModuleController extends Controller
                     return [
                         'id' => $exam->id,
                         'santri' => $exam->student?->full_name ?? 'Santri',
-                        'jenis' => $exam->exam_type ? "Tasmi' {$exam->exam_type}" : "Tasmi' Juz {$exam->juz_number}",
-                        'nilai' => $exam->final_score ?? 90,
+                        'jenis' => $exam->exam_type
+                            ? ucwords(str_replace('_', ' ', preg_replace('/^tasmi_?/i', "Tasmi' ", (string) $exam->exam_type)))
+                            : "Tasmi' Juz {$exam->juz_number}",
+                        'nilai' => $exam->final_score ?? 0,
                         'penguji' => 'Musyrif Penguji',
                     ];
                 });

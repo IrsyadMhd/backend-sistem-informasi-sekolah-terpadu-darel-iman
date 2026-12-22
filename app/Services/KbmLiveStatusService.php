@@ -268,7 +268,7 @@ class KbmLiveStatusService
             'substituted' => 0,
             'excused' => 0,
             'tolerance_minutes' => $this->toleranceMinutes(),
-            'kbm_compliance_rate' => 100.0,
+            'kbm_compliance_rate' => 0.0,
         ];
     }
 }

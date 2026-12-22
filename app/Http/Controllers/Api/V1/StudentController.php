@@ -82,7 +82,48 @@ class StudentController extends Controller
             return $studentItem;
         });
 
-        return response()->json($data);
+        $summaryQuery = Student::query()
+            ->when(! ($canAccessAllUnits && empty($requestedUnitId)), function ($q) use ($effectiveUnitId) {
+                if ($effectiveUnitId) {
+                    if (\Illuminate\Support\Str::isUuid($effectiveUnitId)) {
+                        $q->where('unit_id', $effectiveUnitId);
+                    } else {
+                        $resolvedId = \App\Models\EducationUnit::where('name', $effectiveUnitId)
+                            ->orWhere('code', $effectiveUnitId)
+                            ->value('id');
+                        if ($resolvedId) {
+                            $q->where('unit_id', $resolvedId);
+                        }
+                    }
+                } else {
+                    $q->whereRaw('1 = 0');
+                }
+            })
+            ->when($requestedStatus, function ($q) use ($requestedStatus) {
+                $st = strtolower(trim((string) $requestedStatus));
+                if ($st === 'aktif') {
+                    $q->where('is_active', true);
+                } elseif ($st === 'nonaktif') {
+                    $q->where('is_active', false);
+                }
+            });
+
+        $summaryRow = (clone $summaryQuery)->toBase()->selectRaw("
+            COUNT(*) as total_students,
+            SUM(CASE WHEN gender IN ('male', 'L') THEN 1 ELSE 0 END) as total_male,
+            SUM(CASE WHEN gender IN ('female', 'P') THEN 1 ELSE 0 END) as total_female,
+            SUM(CASE WHEN is_active = true THEN 1 ELSE 0 END) as total_active
+        ")->first();
+
+        $payload = $data->toArray();
+        $payload['summary'] = [
+            'total' => (int) ($summaryRow->total_students ?? $data->total()),
+            'male' => (int) ($summaryRow->total_male ?? 0),
+            'female' => (int) ($summaryRow->total_female ?? 0),
+            'active' => (int) ($summaryRow->total_active ?? 0),
+        ];
+
+        return response()->json($payload);
     }
 
     public function store(StoreStudentRequest $request): JsonResponse
@@ -269,6 +310,7 @@ class StudentController extends Controller
         $includeList = $request->boolean('with_list', true);
         $daftarSiswa = $includeList
             ? \Illuminate\Support\Facades\DB::table('students')
+                ->whereNull('students.deleted_at')
                 ->leftJoin('education_units', 'students.unit_id', '=', 'education_units.id')
                 ->leftJoin('tbl_kelas', 'students.kelas_id', '=', 'tbl_kelas.id')
                 ->when(! empty($effectiveUnitId), fn ($q) => $q->where('students.unit_id', $effectiveUnitId))
@@ -276,6 +318,9 @@ class StudentController extends Controller
                     'students.id',
                     'students.nis',
                     'students.full_name as nama',
+                    'students.photo',
+                    'students.photo_thumb',
+                    \Illuminate\Support\Facades\DB::raw("students.metadata->>'foto_url' as foto_url"),
                     'education_units.name as unit',
                     'education_units.level as jenjang',
                     'tbl_kelas.nama_kelas as kelas',
@@ -370,6 +415,11 @@ class StudentController extends Controller
         }
 
         $photoCandidate = $validated['photo'] ?? $validated['foto'] ?? $metadata['foto_url'] ?? $metadata['photo'] ?? $metadata['foto'] ?? null;
+        $hasExplicitPhotoRemoval = (
+            (array_key_exists('photo', $validated) && empty($validated['photo'])) ||
+            (array_key_exists('foto', $validated) && empty($validated['foto'])) ||
+            (array_key_exists('foto_url', $metadata) && empty($metadata['foto_url']))
+        );
         $resolvedPhotoPath = $this->handlePhotoData($photoCandidate);
 
         $payload = [
@@ -391,7 +441,13 @@ class StudentController extends Controller
             $payload['photo_thumb'] = $resolvedPhotoPath;
             $metadata['photo'] = $resolvedPhotoPath;
             $metadata['foto'] = $resolvedPhotoPath;
-            $metadata['foto_url'] = str_starts_with($resolvedPhotoPath, 'http') ? $resolvedPhotoPath : Storage::disk('public')->url($resolvedPhotoPath);
+            $metadata['foto_url'] = str_starts_with($resolvedPhotoPath, 'http') || str_starts_with($resolvedPhotoPath, 'data:')
+                ? $resolvedPhotoPath
+                : asset('storage/' . ltrim($resolvedPhotoPath, '/'));
+        } elseif ($hasExplicitPhotoRemoval && empty($metadata['photo']) && empty($metadata['foto'])) {
+            $payload['photo'] = null;
+            $payload['photo_thumb'] = null;
+            unset($metadata['photo'], $metadata['foto'], $metadata['foto_url']);
         }
 
         $payload['metadata'] = $metadata;
@@ -447,11 +503,15 @@ class StudentController extends Controller
 
     private function syncUserAvatar(Student $student): void
     {
-        if ($student->user_id && !empty($student->photo)) {
+        if ($student->user_id) {
             $user = User::find($student->user_id);
             if ($user) {
                 $userMeta = $user->metadata ?? [];
-                $userMeta['avatar'] = $student->photo;
+                if (! empty($student->photo)) {
+                    $userMeta['avatar'] = $student->photo;
+                } else {
+                    unset($userMeta['avatar']);
+                }
                 $user->metadata = $userMeta;
                 $user->save();
             }

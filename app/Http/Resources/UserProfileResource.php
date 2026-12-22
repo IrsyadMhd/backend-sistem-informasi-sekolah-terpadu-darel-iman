@@ -24,15 +24,32 @@ class UserProfileResource extends JsonResource
         $accessPolicy = RolePolicyDefaults::resolveUserPolicy($this->resource);
         $accessiblePaths = app(NavigationService::class)->getAccessiblePathsForUser($this->resource, 'web');
 
-        $photoUrl = $this->photo_url ?? $employee?->photo_url ?? $student?->photo_url;
+        $metaAvatar = data_get($this->metadata, 'avatar');
+        $metaAvatarUrl = $metaAvatar
+            ? (str_starts_with((string) $metaAvatar, 'http') || str_starts_with((string) $metaAvatar, 'data:')
+                ? (string) $metaAvatar
+                : asset('storage/' . ltrim((string) $metaAvatar, '/')))
+            : null;
+        $photoUrl = $this->photo_url ?? $employee?->photo_url ?? $student?->photo_url ?? $parent?->photo_url ?? $metaAvatarUrl;
         $avatarUrl = $this->avatar_url ?? $photoUrl;
+
+        $resolvedGender = $employee?->jenis_kelamin
+            ?? $student?->gender
+            ?? data_get($this->metadata, 'jenis_kelamin')
+            ?? data_get($this->metadata, 'gender');
 
         $employeePayload = $employee ? [
             'id' => $employee->id,
             'nama_lengkap' => $employee->nama_lengkap,
+            'jenis_kelamin' => $employee->jenis_kelamin,
             'foto' => $employee->foto,
             'photo_url' => $employee->photo_url,
             'avatar_url' => $employee->avatar_url,
+        ] : null;
+
+        $studentPayload = $student ? [
+            'id' => $student->id,
+            'gender' => $student->gender,
         ] : null;
 
         $userData = [
@@ -40,12 +57,16 @@ class UserProfileResource extends JsonResource
             'name' => $this->name,
             'email' => $this->email,
             'phone' => $this->phone,
+            'jenis_kelamin' => $resolvedGender,
+            'gender' => $resolvedGender,
             'photo_url' => $photoUrl,
             'avatar_url' => $avatarUrl,
             'is_active' => $this->is_active,
             'unit_name' => $unit?->name,
             'unit_code' => $unit?->code,
             'employee' => $employeePayload,
+            'student' => $studentPayload,
+            'metadata' => $this->metadata,
         ];
 
         $roles = $this->getRoleNames();
@@ -100,9 +121,13 @@ class UserProfileResource extends JsonResource
             'name' => $this->name,
             'email' => $this->email,
             'phone' => $this->phone,
+            'jenis_kelamin' => $resolvedGender,
+            'gender' => $resolvedGender,
             'photo_url' => $photoUrl,
             'avatar_url' => $avatarUrl,
             'employee' => $employeePayload,
+            'student' => $studentPayload,
+            'metadata' => $this->metadata,
             'is_active' => $this->is_active,
             'unit' => $unitPayload,
             'unit_name' => $unit?->name,

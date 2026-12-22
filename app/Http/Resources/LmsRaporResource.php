@@ -20,7 +20,8 @@ class LmsRaporResource extends JsonResource
             // Relasi
             'siswa' => [
                 'id' => $this->siswa?->id,
-                'name' => $this->siswa?->name,
+                'name' => $this->siswa?->full_name ?? $this->siswa?->name,
+                'full_name' => $this->siswa?->full_name ?? $this->siswa?->name,
                 'nisn' => $this->siswa?->nisn,
                 'nis' => $this->siswa?->nis,
             ],
@@ -31,16 +32,18 @@ class LmsRaporResource extends JsonResource
             ],
             'semester' => [
                 'id' => $this->semester?->id,
-                'nama' => $this->semester?->nama,
+                'nama' => $this->semester?->nama ?? $this->semester?->name,
+                'name' => $this->semester?->name ?? $this->semester?->nama,
             ],
             'tahun_ajaran' => [
                 'id' => $this->tahunAjaran?->id,
-                'year' => $this->tahunAjaran?->year,
+                'year' => $this->tahunAjaran?->name ?? $this->tahunAjaran?->year,
+                'name' => $this->tahunAjaran?->name ?? $this->tahunAjaran?->year,
             ],
             'wali_kelas' => [
                 'id' => $this->waliKelas?->id,
-                'name' => $this->waliKelas?->name,
-                'nip' => $this->waliKelas?->nip,
+                'name' => $this->waliKelas?->nama_lengkap ?? $this->waliKelas?->name,
+                'nip' => $this->waliKelas?->nip ?? $this->waliKelas?->niy,
             ],
 
             // Nilai Akademik

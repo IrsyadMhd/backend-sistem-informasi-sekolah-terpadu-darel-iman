@@ -99,8 +99,16 @@ class EmployeeController extends Controller
         $perPage = (int) $request->get('per_page', 15);
 
         $result = $this->employeeService->list($filters, $perPage);
+        $empStats = $this->employeeService->getDashboardStats($filters);
+        $payload = is_object($result) && method_exists($result, 'toArray') ? $result->toArray() : (array) $result;
+        $payload['summary'] = [
+            'total' => (int) ($empStats['total_pegawai'] ?? ($payload['total'] ?? 0)),
+            'aktif' => (int) ($empStats['total_aktif'] ?? 0),
+            'cuti' => 0,
+            'nonaktif' => max(0, (int) ($empStats['total_pegawai'] ?? 0) - (int) ($empStats['total_aktif'] ?? 0)),
+        ];
 
-        return response()->json($result);
+        return response()->json($payload);
     }
 
     public function show(Request $request, string $id)

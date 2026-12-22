@@ -245,7 +245,7 @@ class SdmReportService
             'nonaktif' => $unitRecaps->sum('nonaktif'),
             'laki_laki' => $unitRecaps->sum('laki_laki'),
             'perempuan' => $unitRecaps->sum('perempuan'),
-            'percentage' => 100,
+            'percentage' => $unitRecaps->sum('total_sdm') > 0 ? 100 : 0,
         ];
 
         // 4. Paginated Detailed Data

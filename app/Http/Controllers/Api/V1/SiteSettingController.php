@@ -318,7 +318,7 @@ class SiteSettingController extends Controller
     {
         $activeYearName = DB::table('academic_years')
             ->where('is_active', true)
-            ->value('name') ?: '2026/2027';
+            ->value('name') ?: (now()->year . '/' . (now()->year + 1));
 
         $defaults = [
             'tahun_ajaran_aktif' => $activeYearName,

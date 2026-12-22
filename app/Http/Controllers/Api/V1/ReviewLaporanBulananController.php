@@ -69,7 +69,7 @@ class ReviewLaporanBulananController extends Controller
                 'unit_name' => $item->unit ? $item->unit->name : 'Semua Unit',
                 'penginput' => $item->penginput ? $item->penginput->name : 'Kepala Sekolah',
                 'pemeriksa' => $item->pemeriksa ? $item->pemeriksa->name : null,
-                'periode' => $item->periode ?: ($item->bulan && $item->tahun ? "Bulan {$item->bulan}/{$item->tahun}" : 'Tahun Ajaran 2026/2027'),
+                'periode' => $item->periode ?: ($item->bulan && $item->tahun ? "Bulan {$item->bulan}/{$item->tahun}" : '-'),
                 'bulan' => $item->bulan,
                 'tahun' => $item->tahun,
                 'kategori_laporan' => $item->kategori_laporan ?: 'Laporan Kinerja Manajerial',
@@ -105,7 +105,7 @@ class ReviewLaporanBulananController extends Controller
             'status' => 'success',
             'data' => [
                 'units' => $units,
-                'active_year' => $activeYear ? $activeYear->name : '2026/2027',
+                'active_year' => $activeYear ? $activeYear->name : (now()->year . '/' . (now()->year + 1)),
                 'statuses' => [
                     ['value' => 'menunggu', 'label' => 'Menunggu Reviu'],
                     ['value' => 'disetujui', 'label' => 'Disetujui Penuh'],
